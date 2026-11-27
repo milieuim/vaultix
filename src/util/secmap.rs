@@ -1,8 +1,7 @@
 use std::{
     collections::HashMap,
-    fmt,
     fs::File,
-    io::{self, Read},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -15,7 +14,6 @@ use age::Identity;
 use dashmap::DashMap;
 use eyre::{Context, bail};
 use eyre::{Result, eyre};
-use log::debug;
 use std::marker::PhantomData;
 
 use super::secbuf::{Decryptable, HostEnc, SecBuf};
@@ -30,7 +28,6 @@ pub struct SecPath<P: AsRef<Path>, T> {
 pub struct InStore;
 #[derive(Eq, Hash, PartialEq, Debug, Clone)]
 pub struct InRepo;
-
 pub type SecPathBuf<A> = SecPath<PathBuf, A>;
 
 pub trait GetSec {
@@ -70,9 +67,6 @@ where
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
 pub struct HostInfo<'a>(&'a str, &'a str);
 impl<'a> HostInfo<'a> {
-    pub fn id(&self) -> &'a str {
-        self.0
-    }
     pub fn recip(&self) -> &str {
         self.1
     }
@@ -84,15 +78,6 @@ pub struct RencBuilder<'a>(
 
 #[derive(Debug, Clone)]
 pub struct RencData<'a, W>(std::collections::HashMap<(&'a Secret, HostInfo<'a>), SecPathBuf<W>>);
-
-#[derive(Debug, Clone)]
-pub struct RencInstance<'a>(dashmap::DashMap<HostInfo<'a>, Vec<(&'a Secret, SecPathBuf<InRepo>)>>);
-
-impl<'a> RencInstance<'a> {
-    pub fn inner(self) -> dashmap::DashMap<HostInfo<'a>, Vec<(&'a Secret, SecPathBuf<InRepo>)>> {
-        self.0
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct RencCtx<'a, B>(DashMap<&'a Secret, SecBuf<B>>);
@@ -145,17 +130,6 @@ impl<'a, W> RencData<'a, W> {
     fn inner_ref(&self) -> &HashMap<(&'a Secret, HostInfo<'a>), SecPathBuf<W>> {
         &self.0
     }
-    fn inner_ref_mut(&mut self) -> &mut HashMap<(&'a Secret, HostInfo<'a>), SecPathBuf<W>> {
-        &mut self.0
-    }
-    fn have(&self, p: &PathBuf) -> bool {
-        for ip in self.inner_ref().values() {
-            if &ip.path == p {
-                return true;
-            }
-        }
-        false
-    }
 }
 impl<'a> RencBuilder<'a> {
     pub fn create(profiles: &'a CompleteProfile) -> Self {
@@ -185,26 +159,6 @@ impl<'a> RencBuilder<'a> {
                 acc
             });
         Self(b)
-    }
-
-    pub fn build_inrepo(
-        self,
-        ctx: &RencCtx<'a, AgeEnc>,
-        cache_dir: PathBuf,
-    ) -> RencData<'a, InRepo> {
-        RencData::<'_, InRepo>(self.0.iter().fold(HashMap::new(), |mut acc, ((x, _), z)| {
-            z.iter().for_each(|h| {
-                let hash = ctx.0.get(x).expect("never").hash_with(h.recip());
-                let in_repo = {
-                    let mut p: PathBuf = cache_dir.clone();
-                    p.push(h.0);
-                    p.push(hash.to_string());
-                    SecPathBuf::<InRepo>::new(p)
-                };
-                acc.insert((*x, h.clone()), in_repo);
-            });
-            acc
-        }))
     }
 
     pub fn build_instore(self) -> RencData<'a, InStore> {
@@ -270,84 +224,9 @@ impl<'a> RencData<'a, InStore> {
     }
 }
 
-impl<'a> RencData<'a, InRepo> {
-    pub fn clean_outdated(&self, cache_dir: PathBuf) -> Result<()> {
-        self.inner_ref().keys().map(|(_, v)| v).try_for_each(|h| {
-            let host_cache_dir = {
-                let mut c = cache_dir.clone();
-                c.push(h.0);
-                c
-            };
-            let dir = std::fs::read_dir(host_cache_dir);
-
-            if let Err(ref e) = dir
-                && e.kind() == io::ErrorKind::NotFound
-            {
-                return Ok(());
-            }
-
-            let dir = dir?;
-
-            let tobe_clean = dir.filter_map(|entry| {
-                let entry = entry.ok()?;
-                let path = entry.path();
-                if path.is_file() && !self.have(&path) {
-                    Some(path)
-                } else {
-                    None
-                }
-            });
-
-            for p in tobe_clean {
-                debug!("cleaning old: {}", p.display());
-                std::fs::remove_file(p).with_context(|| eyre!("cleaning old renc file error"))?;
-            }
-            Ok(())
-        })
-    }
-
-    /// retain non exist path
-    pub fn retain_noexist(&mut self) {
-        // TODO: check if all cache added to git?
-        self.inner_ref_mut().retain(|_, v| !v.path.exists())
-    }
-
-    pub fn build_instance(&self) -> RencInstance<'a> {
-        RencInstance(
-            self.inner_ref()
-                .iter()
-                .fold(DashMap::new(), |acc, ((x, y), z)| {
-                    acc.entry(y.clone()).or_default().push((*x, z.clone()));
-
-                    acc
-                }),
-        )
-    }
-}
-
-impl<'a> FromIterator<((&'a profile::Secret, HostInfo<'a>), SecPathBuf<InRepo>)>
-    for RencData<'a, InRepo>
-{
-    fn from_iter<
-        T: IntoIterator<Item = ((&'a profile::Secret, HostInfo<'a>), SecPathBuf<InRepo>)>,
-    >(
-        iter: T,
-    ) -> Self {
-        let mut m = HashMap::new();
-        for i in iter.into_iter() {
-            m.insert(i.0, i.1);
-        }
-        Self(m)
-    }
-}
 impl<'a> From<RencBuilder<'a>> for RencData<'a, InStore> {
     fn from(value: RencBuilder<'a>) -> Self {
         value.build_instore()
-    }
-}
-impl<P: AsRef<Path>, T> fmt::Display for SecPath<P, T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.path.as_ref().display())
     }
 }
 impl<'a> From<&'a profile::Secret> for SecPathBuf<InStore> {
