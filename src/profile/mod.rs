@@ -1,15 +1,16 @@
+pub mod manifest;
 pub mod placeholder;
 pub mod template;
 
 use eyre::Result;
 use lib::plan::{HostInput, Sources, cache_key};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, path::PathBuf};
 
 pub type SecretSet = HashMap<String, Secret>;
 pub type TemplateSet = HashMap<String, Template>;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
     pub settings: Settings,
@@ -19,13 +20,13 @@ pub struct Profile {
     pub placeholder: PlaceHolderSet,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PlaceHolderSet(pub HashMap<String, String>);
 
-#[derive(Debug, Deserialize, PartialEq, Clone, Eq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Clone, Eq)]
 pub struct InsertSet(pub HashMap<String, Insert>);
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Secret {
     pub id: String,
@@ -39,7 +40,7 @@ pub struct Secret {
     pub clean_placeholder: bool,
 }
 
-#[derive(Debug, Deserialize, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Deserialize, Serialize, Clone, Eq, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Template {
     pub name: String,
@@ -51,14 +52,14 @@ pub struct Template {
     pub path: String,
 }
 
-#[derive(Debug, Deserialize, Clone, Eq, PartialEq, Default)]
+#[derive(Debug, Deserialize, Serialize, Clone, Eq, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Insert {
     pub order: u32,
     pub content: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub decrypted_dir: String,
@@ -70,7 +71,7 @@ pub struct Settings {
     pub cache_in_store: String,
 }
 
-#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct HostKey {
     pub path: String,
     #[serde(default = "default_host_key_type")]

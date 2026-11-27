@@ -241,21 +241,21 @@ in
 
   config =
     let
-      profile = pkgs.writeTextFile {
+      legacyProfile = pkgs.writeTextFile {
         name = "secret-meta-${config.networking.hostName}";
         # `settings.flake` would pull the whole flake source into the system closure.
         text = builtins.toJSON (cfg // { settings = removeAttrs cfg.settings [ "flake" ]; });
       };
 
-      checkRencSecsReport = pkgs.runCommandLocal "secret-check-report" {
+      profile = pkgs.runCommandLocal "secret-deployment-plan-${config.networking.hostName}" {
         nativeBuildInputs = cfg.extraPackages;
-      } "${lib.getExe cfg.package} -p ${profile} check > $out";
+      } "${lib.getExe cfg.package} -p ${legacyProfile} plan > $out";
     in
     mkIf sysusers (
       let
         deployRequisites = [
           ("CACHE=" + cfg.settings.cacheInStore)
-          ("CHECK_RESULT=" + checkRencSecsReport)
+          ("CHECK_RESULT=" + profile)
         ];
       in
       {

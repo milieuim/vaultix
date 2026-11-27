@@ -393,6 +393,55 @@ fn check_accepts_legacy_profile_with_host_cache_in_store_after_renc() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
+fn deployment_manifest_uses_host_ciphertext_without_original_sources() {
+    let fixture = Fixture::new();
+    assert!(
+        !fixture
+            .command()
+            .arg("plan")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_success(&fixture.renc(&fixture.admin_identity));
+    let output = fixture.command().arg("plan").output().unwrap();
+    assert_success(&output);
+    let mut manifest: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(manifest["schemaVersion"], 1);
+    assert_eq!(
+        manifest["profile"]["secrets"]["first-binding"]["file"],
+        json!(fixture.artifact)
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("source.age"));
+    let path = fixture.temp.0.join("deployment.json");
+    fs::write(&path, &output.stdout).unwrap();
+    let run = |operation: &str| {
+        Command::new(env!("CARGO_BIN_EXE_vaultix"))
+            .arg("--profile")
+            .arg(&path)
+            .arg(operation)
+            .output()
+            .unwrap()
+    };
+    fs::remove_file(fixture.temp.0.join("source.age")).unwrap();
+    assert_success(&run("check"));
+    let repeated = run("plan");
+    assert_success(&repeated);
+    assert_eq!(repeated.stdout, output.stdout);
+    assert!(!fixture.check().status.success());
+    manifest["schemaVersion"] = json!(999);
+    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let unsupported = run("check");
+    assert!(!unsupported.status.success());
+    assert!(
+        String::from_utf8_lossy(&unsupported.stderr)
+            .contains("unsupported deployment manifest version")
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
 fn renc_keeps_both_recipient_generations_for_the_same_host() {
     let fixture = Fixture::new();
     #[expect(deprecated)]
