@@ -7,7 +7,7 @@ use eyre::{Context, Result, bail};
 use lib::plan::{HostInput, RencPlan, Sources};
 use log::debug;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -53,8 +53,18 @@ impl<'a> CompleteProfile<'a> {
 }
 
 fn clean_outdated(plan: &RencPlan, cache: &Path) -> Result<()> {
+    let mut expected_by_host = BTreeMap::<&str, HashSet<&str>>::new();
     for host in &plan.hosts {
-        let directory = cache.join(&host.id);
+        expected_by_host
+            .entry(&host.id)
+            .or_default()
+            .extend(host.jobs.iter().map(|job| job.cache_key.as_str()));
+    }
+    for (host, expected) in expected_by_host {
+        if expected.is_empty() {
+            continue;
+        }
+        let directory = cache.join(host);
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
@@ -62,7 +72,6 @@ fn clean_outdated(plan: &RencPlan, cache: &Path) -> Result<()> {
                 return Err(err).wrap_err_with(|| format!("read {} failed", directory.display()));
             }
         };
-        let expected: HashSet<_> = host.jobs.iter().map(|job| job.cache_key.as_str()).collect();
         for entry in entries {
             let entry = entry?;
             let path = entry.path();

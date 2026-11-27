@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eyre::{Context, Result, bail, eyre};
+use eyre::{Context, Result, eyre};
 use serde::{Deserialize, Serialize};
 
 pub const PLAN_VERSION: u32 = 1;
@@ -101,17 +101,12 @@ impl RencPlan {
     /// Return every expected artifact, including existing caches. Executors use
     /// the complete set for cleanup, then check which jobs still need work.
     pub fn create(inputs: &[HostInput<'_>], sources: &Sources) -> Result<Self> {
-        let mut hosts = BTreeMap::<&str, (&str, BTreeMap<String, SourceId>)>::new();
+        let mut hosts = BTreeMap::<(&str, &str), BTreeMap<String, SourceId>>::new();
         for input in inputs {
-            let (recipient, jobs) = hosts
-                .entry(input.id)
-                .or_insert((input.recipient, BTreeMap::new()));
-            if *recipient != input.recipient {
-                bail!("host {} has conflicting recipients", input.id);
-            }
+            let jobs = hosts.entry((input.id, input.recipient)).or_default();
             for path in &input.sources {
                 let source = sources.id(path)?;
-                let key = cache_key(&sources.get(source)?.ciphertext, recipient).to_string();
+                let key = cache_key(&sources.get(source)?.ciphertext, input.recipient).to_string();
                 jobs.entry(key).or_insert(source);
             }
         }
@@ -119,7 +114,7 @@ impl RencPlan {
             schema_version: PLAN_VERSION,
             hosts: hosts
                 .into_iter()
-                .map(|(id, (recipient, jobs))| HostJobs {
+                .map(|((id, recipient), jobs)| HostJobs {
                     id: id.to_owned(),
                     recipient: recipient.to_owned(),
                     jobs: jobs
@@ -208,25 +203,26 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_host_recipients_are_rejected() {
+    fn same_host_can_prepare_multiple_recipient_generations() {
         let inputs = [
             HostInput {
                 id: "host",
                 recipient: "a",
-                sources: vec![],
+                sources: vec!["source.age"],
             },
             HostInput {
                 id: "host",
                 recipient: "b",
-                sources: vec![],
+                sources: vec!["source.age"],
             },
         ];
-        let sources = Sources::read(&inputs, |_| unreachable!()).unwrap();
-        assert!(
-            RencPlan::create(&inputs, &sources)
-                .unwrap_err()
-                .to_string()
-                .contains("conflicting recipients")
+        let sources = Sources::read(&inputs, |_| Ok(vec![1, 2, 3])).unwrap();
+        let plan = RencPlan::create(&inputs, &sources).unwrap();
+        assert_eq!(plan.hosts.len(), 2);
+        assert_eq!(plan.hosts[0].id, plan.hosts[1].id);
+        assert_ne!(
+            plan.hosts[0].jobs[0].cache_key,
+            plan.hosts[1].jobs[0].cache_key
         );
     }
 }
