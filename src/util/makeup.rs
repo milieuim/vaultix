@@ -1,227 +1,109 @@
-use std::{
-    iter,
-    path::PathBuf,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{collections::HashSet, fs, io::Write, iter};
 
 use age::{Identity, Recipient};
-use dashmap::DashMap;
+use eyre::{Context, ContextCompat, Result, eyre};
 use log::{debug, error, info};
-use nom::AsBytes;
 
 use crate::{
     parser::recipient::RecipString,
-    profile,
     util::{
         pqc,
-        secbuf::{Decryptable, Plain, SecBuf},
-        secmap::{InRepo, SecPathBuf},
+        secbuf::{AgeEnc, Decryptable},
     },
 };
 
-use super::{
-    secbuf::AgeEnc,
-    secmap::{RencCtx, RencInstance},
-};
+use super::secmap::{RencCtx, RencInstance};
 
-use eyre::{Context, ContextCompat, Result, eyre};
+impl RencInstance<'_> {
+    pub fn makeup(self, ctx_agenc: &RencCtx<'_, AgeEnc>, ident: Box<dyn Identity>) -> Result<()> {
+        let material = self.inner();
+        info!("re-encrypting...");
+        debug!("total {} host(s) need to re-encrypt", material.len());
 
-impl<'a> RencInstance<'a> {
-    pub fn makeup(self, ctx_agenc: &RencCtx<'a, AgeEnc>, ident: Box<dyn Identity>) -> Result<()> {
-        let key: Rc<dyn Identity> = Rc::from(ident);
-
-        let material = &self.inner().into_read_only();
-
-        info!("re-ecrypting...");
-
-        use std::io::Write;
-
-        let res: Arc<Mutex<Vec<eyre::Result<PathBuf>>>> = Arc::new(Mutex::new(Vec::new()));
-
-        debug!(
-            "total {} host(s) need to re-encrypt",
-            material.keys().count()
-        );
-        std::thread::scope(|s| {
-            material.iter().for_each(|(h, v)| {
-                let key = key.clone();
-
-                let sec_plain_map: Arc<DashMap<&profile::Secret, SecBuf<Plain>>> =
-                    Arc::new(DashMap::new());
-
-                let path_sec_map: Arc<DashMap<&SecPathBuf<InRepo>, &profile::Secret>> = Arc::new(
-                    match material
-                        .get(h)
-                        .wrap_err_with(|| eyre!("never"))
-                        .and_then(|m| {
-                            let total = m.len();
-                            m.iter()
-                                .enumerate()
-                                .map(|(i, (k, v))| {
-                                    let kind = if sec_plain_map.contains_key(k) {
-                                        "reuse"
-                                    } else {
-                                        "decrypt"
-                                    };
-                                    info!(
-                                        "[{}/{}] {} {} for {}",
-                                        i + 1,
-                                        total,
-                                        kind,
-                                        k.file,
-                                        h.id()
-                                    );
-
-                                    if sec_plain_map.contains_key(k) {
-                                        return Ok((v, *k));
-                                    }
-
-                                    match ctx_agenc
-                                        .inner_ref()
-                                        .get(k)
-                                        .wrap_err_with(|| eyre!("encrypted buf not found"))
-                                        .and_then(|pl| pl.decrypt(key.as_ref()))
-                                    {
-                                        Ok(o) => {
-                                            sec_plain_map.insert(*k, o);
-                                        }
-                                        Err(e) => {
-                                            error!("decrypt secret {} failed: {e:#}", k.file);
-                                        }
-                                    }
-                                    Ok((v, *k))
-                                })
-                                .collect::<Result<DashMap<_, _>, eyre::ErrReport>>()
-                        }) {
-                        Ok(o) => o,
-                        e @ Err(_) => {
-                            res.lock()
-                                .expect("doesn't matter now")
-                                .push(e.map(|_| PathBuf::default()));
-                            return;
-                        }
-                    },
-                );
-
-                debug!("rencrypting for [{}]", h.id());
-                let res = res.clone();
-                let dst_ctt_map = path_sec_map.clone();
-                let sec_plain_map = sec_plain_map.clone();
-
-                let recip: Box<dyn Recipient + Send> =
-                    match RecipString::from(h.recip().to_owned()).try_into() {
-                        Ok(recipient) => recipient,
-                        Err(error) => {
-                            res.lock()
-                                .expect("doesn't matter now")
-                                .push(Err(error.wrap_err(format!(
-                                    "Failed to parse host recipient for `{}`",
-                                    h.id()
-                                ))));
-                            return;
-                        }
-                    };
-
-                s.spawn(move || {
-                    let mut warned_not_post_quantum = false;
-                    for (_, inrepo_path) in v.iter() {
-                        if let Err(e) = inrepo_path
-                            .path
-                            .parent()
+        let mut errors = Vec::new();
+        std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for (host, jobs) in material {
+                // Identities may require interactive callbacks and need not be Send.
+                // Prepare each host on this thread; workers only encrypt and write.
+                let prepared = (|| -> Result<_> {
+                    let recipient: Box<dyn Recipient + Send> =
+                        RecipString::from(host.recip().to_owned())
+                            .try_into()
                             .wrap_err_with(|| {
-                                eyre!("cache file path has no parent, is this possible?")
-                            })
-                            .and_then(|i| {
-                                std::fs::create_dir_all(i)
-                                    .wrap_err_with(|| eyre!("create host cache dir in repo failed"))
-                            })
-                        {
-                            error!("{e}");
-                            res.lock().expect("doesn't matter now").push(Err(e));
-                            return;
-                        };
-                        let mut target_file = if let Ok(o) = std::fs::OpenOptions::new()
-                            .write(true)
-                            .create(true)
-                            .truncate(true)
-                            .open(inrepo_path.path.clone())
-                        {
-                            o
-                        } else {
-                            let e = eyre!("create cache file error: {inrepo_path}");
-                            error!("{e}");
-                            res.lock()
-                                .expect("doesn't matter now")
-                                .push(Err(e));
-                            return;
-                        };
+                                format!("Failed to parse host recipient for `{}`", host.id())
+                            })?;
+                    let mut destinations = HashSet::new();
+                    let mut prepared = Vec::new();
+                    for (secret, destination) in jobs {
+                        if !destinations.insert(destination.path.clone()) {
+                            continue;
+                        }
+                        info!("decrypt {} for {}", secret.file, host.id());
+                        let plaintext = ctx_agenc
+                            .inner_ref()
+                            .get(secret)
+                            .wrap_err("encrypted buffer not found")?
+                            .decrypt(ident.as_ref())
+                            .wrap_err_with(|| {
+                                format!("decrypt {} for {} failed", secret.file, host.id())
+                            })?;
+                        prepared.push((destination.path, plaintext));
+                    }
+                    Ok((recipient, prepared))
+                })();
 
-                        let dst_ctt_map_ref = dst_ctt_map.clone();
-
-                        let buf = if let Some(o) = dst_ctt_map_ref
-                            .get(inrepo_path)
-                            .and_then(|sp| sec_plain_map.get(*sp))
-                        {
-                            o
-                        } else {
-                            let e = eyre!(
-                                "secret not decrypted for {inrepo_path}: it may be encrypted with a different identity"
-                            );
-                            error!("{e}");
-                            res.lock().expect("must success").push(Err(e));
-                            return;
-                        };
-
-                        let ctt = match buf.clone().encrypt(iter::once(recip.as_ref())) {
-                            Ok(encrypted) => {
+                match prepared {
+                    Ok((recipient, jobs)) => {
+                        let host_id = host.id();
+                        let worker = scope.spawn(move || -> Result<()> {
+                            let mut warned_not_post_quantum = false;
+                            for (destination, plaintext) in jobs {
+                                let encrypted =
+                                    plaintext.encrypt(iter::once(recipient.as_ref()))?;
                                 if !encrypted.post_quantum && !warned_not_post_quantum {
                                     warned_not_post_quantum = true;
                                     pqc::warn_not_post_quantum(format_args!(
-                                        "The cache of host `{}`",
-                                        h.id()
+                                        "The cache of host `{host_id}`"
                                     ));
                                 }
-                                encrypted.ciphertext
+                                let parent =
+                                    destination.parent().wrap_err("cache file has no parent")?;
+                                fs::create_dir_all(parent)
+                                    .wrap_err("create host cache directory failed")?;
+                                let mut file =
+                                    fs::File::create(&destination).wrap_err_with(|| {
+                                        format!("create {} failed", destination.display())
+                                    })?;
+                                file.write_all(encrypted.ciphertext.inner_ref())
+                                    .wrap_err_with(|| {
+                                        format!("write {} failed", destination.display())
+                                    })?;
                             }
-                            Err(e) => {
-                                error!("encrypt failed for {inrepo_path}: {e}");
-                                res.lock()
-                                    .expect("doesn't matter now")
-                                    .push(Err(e));
-                                return;
-                            }
-                        };
-
-                        if let Err(e) = target_file.write_all(ctt.inner().as_bytes()) {
-                            let e = eyre!("write cache file failed: {e}");
-                            error!("{e}");
-                            res.lock()
-                                .expect("doesn't matter now")
-                                .push(Err(e));
-                        } else {
-                            res.lock()
-                                .expect("thread work end")
-                                .push(Ok(inrepo_path.path.clone()));
-                        }
+                            Ok(())
+                        });
+                        workers.push((host, worker));
                     }
-                });
-            });
+                    Err(err) => errors.push(err),
+                }
+            }
+            for (host, worker) in workers {
+                match worker.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => errors.push(err.wrap_err(format!("host {}", host.id()))),
+                    Err(_) => errors.push(eyre!("re-encryption worker for {} panicked", host.id())),
+                }
+            }
         });
 
-        info!("finished");
-
-        let last_res = res.lock().expect("never");
-
-        let errs: Vec<_> = last_res.iter().filter_map(|i| i.as_ref().err()).collect();
-        for e in &errs {
-            error!("{e:#}");
+        for err in &errors {
+            error!("{err:#}");
         }
-
-        if errs.is_empty() {
+        if errors.is_empty() {
+            info!("finished");
             Ok(())
         } else {
-            Err(eyre!("{} host(s) failed to re-encrypt", errs.len()))
+            Err(eyre!("{} host(s) failed to re-encrypt", errors.len()))
         }
     }
 }
