@@ -31,18 +31,9 @@ impl<T> SecBuf<T> {
     pub fn inner_ref(&self) -> &Vec<u8> {
         self.buf.as_ref()
     }
-
-    pub fn hash_with(&self, host_ssh_recip: &str) -> blake3::Hash {
-        lib::plan::cache_key(&self.buf, host_ssh_recip)
-    }
 }
 
 use eyre::Result;
-impl<T> SecBuf<T> {
-    pub fn buf_ref(&self) -> &Vec<u8> {
-        self.buf.as_ref()
-    }
-}
 
 pub trait Decryptable {
     fn decrypt(&self, ident: &dyn Identity) -> Result<SecBuf<Plain>>;
@@ -61,7 +52,7 @@ macro_rules! impl_decryptable {
     ($type:ty) => {
         impl Decryptable for $type {
             fn decrypt(&self, ident: &dyn Identity) -> Result<SecBuf<Plain>> {
-                decrypt_ciphertext(self.buf_ref(), ident)
+                decrypt_ciphertext(self.inner_ref(), ident)
             }
         }
     };
@@ -123,7 +114,7 @@ impl SecBuf<Plain> {
         let encryptor =
             age::Encryptor::with_recipients(recips.iter().map(|r| r as &dyn Recipient))?;
 
-        let buf = self.buf_ref();
+        let buf = self.inner_ref();
         let mut enc_content = vec![];
 
         let mut writer = encryptor.wrap_output(&mut enc_content)?;
@@ -168,7 +159,7 @@ impl SecBuf<Plain> {
 
             file
         };
-        the_file.write_all(self.buf_ref())?;
+        the_file.write_all(self.inner_ref())?;
         Ok(())
     }
 
