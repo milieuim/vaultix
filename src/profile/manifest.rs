@@ -47,7 +47,7 @@ impl DeploymentManifest {
         bindings
     }
 
-    pub fn check(&self) -> Result<()> {
+    fn validate_version(&self) -> Result<()> {
         if self.schema_version != PLAN_VERSION {
             bail!(
                 "unsupported deployment manifest version {}; expected {}",
@@ -55,6 +55,11 @@ impl DeploymentManifest {
                 PLAN_VERSION
             );
         }
+        Ok(())
+    }
+
+    pub fn check(&self) -> Result<()> {
+        self.validate_version()?;
         for binding in self.bindings() {
             if !binding.ciphertext.is_file() {
                 bail!(
@@ -78,13 +83,7 @@ impl ProfileInput {
         let value: serde_json::Value = serde_json::from_str(json)?;
         if value.get("schemaVersion").is_some() {
             let manifest: DeploymentManifest = serde_json::from_value(value)?;
-            if manifest.schema_version != PLAN_VERSION {
-                bail!(
-                    "unsupported deployment manifest version {}; expected {}",
-                    manifest.schema_version,
-                    PLAN_VERSION
-                );
-            }
+            manifest.validate_version()?;
             Ok(Self::Prepared(manifest))
         } else {
             Ok(Self::Legacy(serde_json::from_value(value)?))
@@ -111,7 +110,7 @@ impl ProfileInput {
         match self {
             Self::Legacy(profile) => profile.deploy(early),
             Self::Prepared(manifest) => {
-                manifest.check()?;
+                manifest.validate_version()?;
                 manifest.profile.deploy_prepared(early, manifest.bindings())
             }
         }

@@ -1,4 +1,5 @@
 pub mod manifest;
+pub mod phase;
 pub mod placeholder;
 pub mod template;
 

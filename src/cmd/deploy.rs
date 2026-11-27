@@ -265,16 +265,6 @@ impl Profile {
 
         let host_prv_keys = self.get_host_key_identities()?;
 
-        let if_sec_or_tpl_early =
-            |i: &String| -> bool { self.before_userborn.contains(i) == early };
-
-        let secrets = self
-            .secrets
-            .iter()
-            .filter(|(_, secret)| if_sec_or_tpl_early(&secret.id));
-
-        let templates = self.templates.iter().filter(|i| if_sec_or_tpl_early(i.0));
-
         // single execution expect only accept a list of secrets that
         // "for user or not" are the same, which promised by the nixos module.
         let symlink_dst = if early {
@@ -297,7 +287,8 @@ impl Profile {
             Some(bindings) => bindings,
             None => self.cached_secrets()?,
         };
-        let plain_map = decrypt_bindings(&bindings, &host_prv_keys)
+        let phase = self.phase_plan(early, bindings)?;
+        let plain_map = decrypt_bindings(&phase.bindings, &host_prv_keys)
             .wrap_err("decrypt failed, please delete cache dir and try re-encrypt")?;
 
         let generation_dir = self.init_generation_dir(early)?;
@@ -337,10 +328,13 @@ impl Profile {
         }
 
         // deploy general secrets
-        secrets
+        phase
+            .secrets
+            .iter()
+            .copied()
             .map(|(binding, n)| {
                 let plain = plain_map
-                    .get(binding.as_str())
+                    .get(binding)
                     .wrap_err_with(|| eyre!("decrypted content must be found"))?;
 
                 let item = &n as &dyn DeployFactor;
@@ -357,7 +351,7 @@ impl Profile {
             });
         info!("finish secrets deployment");
 
-        if self.templates.is_empty() {
+        if phase.templates.is_empty() {
             info!("no template need to deploy. finished");
         } else {
             info!("start templates deployment");
@@ -375,7 +369,10 @@ impl Profile {
                 })
                 .collect();
 
-            templates
+            phase
+                .templates
+                .iter()
+                .copied()
                 .map(|(_, t)| {
                     let mut template = t.content.clone();
                     let hashstrs_of_it = t.parse_hash_str_list().expect("parse template");

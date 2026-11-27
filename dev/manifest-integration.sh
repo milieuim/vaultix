@@ -12,6 +12,7 @@ rage-keygen -o admin.agekey
 recipient="$(rage-keygen -y admin.agekey)"
 ssh-keygen -q -t ed25519 -N '' -C vaultix-manifest-test -f host-key
 printf 'manifest integration secret\n' | rage -r "$recipient" -o source.age
+printf 'late phase secret\n' | rage -r "$recipient" -o source-late.age
 
 # Write the legacy JSON contract directly, without production serialization or Nix.
 python3 - <<'PY'
@@ -72,6 +73,12 @@ for phase, secret_mode, template_mode, destination in [
         "mode": template_mode,
         "path": str(work / destination / template_id),
     }
+# The early template depends on a value installed only in the normal phase.
+profile["templates"]["early-template"]["content"] = "early=" + profile["placeholder"]["normal-secret"] + ";end\n"
+late = dict(profile["secrets"]["normal-secret"])
+late.update(id="late-only", name="late-only", file=str(work / "source-late.age"), path=str(work / "decrypted" / "late-only"))
+profile["secrets"]["late-only"] = late
+profile["placeholder"]["late-only"] = "{{ " + hashlib.sha256(b"late-only").hexdigest() + " }}"
 (work / "legacy.json").write_text(json.dumps(profile))
 PY
 
@@ -90,16 +97,20 @@ manifest = json.loads(Path("manifest.json").read_text())
 assert set(manifest) == {"schemaVersion", "profile"}, "unexpected manifest envelope"
 assert manifest["schemaVersion"] == 1, "unexpected manifest version"
 artifacts = list((work / "cache" / "test").iterdir())
-assert len(artifacts) == 1 and artifacts[0].is_file(), "shared source must use one host ciphertext"
+assert len(artifacts) == 2 and all(p.is_file() for p in artifacts), "expected two distinct host ciphertexts"
 expected = copy.deepcopy(legacy)
-for secret in expected["secrets"].values():
-    secret["file"] = str(artifacts[0])
+for name, secret in expected["secrets"].items():
+    resolved = Path(manifest["profile"]["secrets"][name]["file"])
+    assert resolved in artifacts, "plan must resolve to a host ciphertext"
+    secret["file"] = str(resolved)
+assert manifest["profile"]["secrets"]["normal-secret"]["file"] == manifest["profile"]["secrets"]["early-secret"]["file"]
+assert manifest["profile"]["secrets"]["late-only"]["file"] != manifest["profile"]["secrets"]["early-secret"]["file"]
 assert manifest["profile"] == expected, "plan must preserve all metadata and bind host ciphertext"
 assert str(work / "source.age") not in Path("manifest.json").read_text(), "source path leaked into manifest"
 PY
 
 # All following checks and deployments must use only the manifest and host key.
-rm source.age admin.agekey
+rm source.age source-late.age admin.agekey
 vaultix -p manifest.json check
 vaultix -p manifest.json plan > repeated-manifest.json
 cmp manifest.json repeated-manifest.json
@@ -116,6 +127,7 @@ expected_phases = set()
 for phase, latest, link_name, files in [
     ("normal", int(sys.argv[1]), "decrypted", {
         "normal-secret": (b"manifest integration secret\n", 0o400),
+        "late-only": (b"late phase secret\n", 0o400),
         "normal-template": (b"normal=manifest integration secret;end\n", 0o640),
     }),
     ("early", int(sys.argv[2]), "decrypted-for-user", {
@@ -155,7 +167,11 @@ PY
 
 vaultix -p manifest.json deploy
 assert_deployment 0 -1
+# An unrelated normal-phase artifact must not be read or decrypted by --early.
+late_artifact="$(python3 -c 'import json; print(json.load(open("manifest.json"))["profile"]["secrets"]["late-only"]["file"])')"
+mv "$late_artifact" late-artifact.backup
 vaultix -p manifest.json deploy --early
+mv late-artifact.backup "$late_artifact"
 assert_deployment 0 0
 
 # Both phases must advance independently and keep their previous output intact.
