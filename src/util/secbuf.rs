@@ -40,9 +40,16 @@ pub trait Decryptable {
 }
 
 pub fn decrypt_ciphertext(buffer: &[u8], ident: &dyn Identity) -> Result<SecBuf<Plain>> {
+    decrypt_with_identities(buffer, iter::once(ident))
+}
+
+pub fn decrypt_with_identities<'a>(
+    buffer: &[u8],
+    identities: impl Iterator<Item = &'a dyn Identity>,
+) -> Result<SecBuf<Plain>> {
     let decryptor = age::Decryptor::new(buffer)?;
     let mut dec_content = vec![];
-    let mut reader = decryptor.decrypt(iter::once(ident))?;
+    let mut reader = decryptor.decrypt(identities)?;
     let bytes_read = reader.read_to_end(&mut dec_content)?;
     debug!("decrypted secret {} bytes", bytes_read);
     Ok(SecBuf::new(dec_content))

@@ -1,9 +1,9 @@
 use std::{collections::HashMap, fs, path::Path, rc::Rc};
 
 use age::Identity;
-use eyre::{Context, Result, eyre};
+use eyre::{Context, Result};
 
-use super::secbuf::{Plain, SecBuf, decrypt_ciphertext};
+use super::secbuf::{Plain, SecBuf, decrypt_with_identities};
 use crate::profile::CachedSecret;
 
 /// Decrypt each host artifact once. Bindings with transformations get a private
@@ -20,12 +20,11 @@ pub fn decrypt_bindings<'a>(
         } else {
             let ciphertext = fs::read(&binding.ciphertext)
                 .wrap_err_with(|| format!("read {} failed", binding.ciphertext.display()))?;
-            let plaintext = identities
-                .iter()
-                .find_map(|identity| decrypt_ciphertext(&ciphertext, identity.as_ref()).ok())
-                .ok_or_else(|| {
-                    eyre!("no key is able to decrypt {}", binding.ciphertext.display())
-                })?;
+            let plaintext = decrypt_with_identities(
+                &ciphertext,
+                identities.iter().map(|identity| identity.as_ref()),
+            )
+            .wrap_err_with(|| format!("decrypt {} failed", binding.ciphertext.display()))?;
             let raw = Rc::new(plaintext);
             sources.insert(&binding.ciphertext, raw.clone());
             raw
