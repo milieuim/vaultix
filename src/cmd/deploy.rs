@@ -46,6 +46,12 @@ impl HostKey {
                 let identity_file = identity_file.with_callbacks(UiCallbacks::new());
                 let identities = identity_file
                     .into_identities()
+                    .map(|identities| {
+                        identities
+                            .into_iter()
+                            .map(|i| i as Box<dyn Identity>)
+                            .collect()
+                    })
                     .wrap_err_with(|| eyre!("parsing age identity from {} error", self.path))?;
                 Ok(identities)
             }
@@ -505,6 +511,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     fn get_host_key_identities_loads_age_identity_file() {
         use age::secrecy::ExposeSecret;
+        #[expect(deprecated)]
         let id = age::x25519::Identity::generate();
         let pubkey = id.to_public().to_string();
         let id_str = id.to_string();

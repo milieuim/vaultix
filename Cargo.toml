@@ -13,7 +13,7 @@ default = ["plugin"]
 plugin = ["age/plugin"]
 
 [dependencies]
-age = { version = "0.11.2", features = ["ssh"]}
+age = { version = "0.13.0", features = ["ssh"]}
 argh = "0.1.13"
 blake3 = "1.8.3"
 console = "0.16.2"

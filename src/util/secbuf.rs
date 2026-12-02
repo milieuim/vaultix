@@ -209,6 +209,7 @@ mod tests {
 
     #[test]
     fn test_renc() {
+        #[expect(deprecated)]
         let key = age::x25519::Identity::generate();
         let pubkey = key.to_public();
 
@@ -230,6 +231,7 @@ mod tests {
         // 0x01
         let new_recip_str = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
         let buf = SecBuf::<AgeEnc>::new(encrypted);
+        #[expect(deprecated)]
         let r =
             &age::x25519::Recipient::from_str(new_recip_str).unwrap() as &(dyn Recipient + Send);
 
@@ -240,6 +242,7 @@ mod tests {
 
     #[test]
     fn decrypt_rejects_truncated_payload() {
+        #[expect(deprecated)]
         let key = age::x25519::Identity::generate();
         let recipient = key.to_public();
         let mut encrypted = SecBuf::<Plain>::new(b"test secret".to_vec())

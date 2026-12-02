@@ -307,6 +307,7 @@ impl TryInto<ParsedIdentity> for RawIdentity {
                 }
                 Ok(identity) => {
                     let ident = Box::new(identity.clone().with_callbacks(UiCallbacks::new()));
+                    #[expect(deprecated)]
                     match age::ssh::Recipient::try_from(identity).map(Box::new) {
                         Ok(recip) => return Ok(ParsedIdentity::from_exist(ident, recip)),
                         Err(e) => {
@@ -335,9 +336,11 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     fn test_encrypted_identity_parsing() {
         // Keep the first identity when the file contains more than one.
+        #[expect(deprecated)]
         let id = age::x25519::Identity::generate();
         let binding = id.to_string();
         let id_str = binding.expose_secret();
+        #[expect(deprecated)]
         let second_id = age::x25519::Identity::generate();
         let second_binding = second_id.to_string();
         let second_id_str = second_binding.expose_secret();
