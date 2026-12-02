@@ -1,4 +1,4 @@
-use age::{Callbacks, Recipient, plugin, ssh, x25519};
+use age::{Callbacks, Recipient, plugin, pq, ssh, tagpq, x25519};
 use eyre::{Context, bail, eyre};
 use log::trace;
 use serde::Deserialize;
@@ -47,7 +47,13 @@ impl TryInto<Box<dyn Recipient + Send>> for RecipString {
 
         #[expect(deprecated)]
         {
-            try_recipients!(recip_str, ssh::Recipient, x25519::Recipient);
+            try_recipients!(
+                recip_str,
+                pq::Recipient,
+                tagpq::Recipient,
+                ssh::Recipient,
+                x25519::Recipient
+            );
         }
 
         #[cfg(feature = "plugin")]
