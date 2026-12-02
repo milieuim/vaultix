@@ -1,4 +1,4 @@
-use age::{Callbacks, EncryptError, Recipient, plugin, ssh, x25519};
+use age::{Callbacks, Recipient, plugin, ssh, x25519};
 use eyre::{Context, bail, eyre};
 use log::trace;
 use serde::Deserialize;
@@ -44,7 +44,11 @@ impl TryInto<Box<dyn Recipient + Send>> for RecipString {
                 )+
             };
         }
-        try_recipients!(recip_str, ssh::Recipient, x25519::Recipient);
+
+        #[expect(deprecated)]
+        {
+            try_recipients!(recip_str, ssh::Recipient, x25519::Recipient);
+        }
 
         #[cfg(feature = "plugin")]
         {
@@ -72,7 +76,7 @@ fn build_plugin_recip(
         callbacks.clone(),
     ) {
         Ok(o) => Ok(Box::new(o)),
-        Err(EncryptError::MissingPlugin { binary_name }) => {
+        Err(plugin::ResolveError::MissingPlugin { binary_name }) => {
             bail!("age plugin: {binary_name} not found")
         }
         Err(e) => Err(e).wrap_err_with(|| eyre!("unknown fail related to plugin")),
