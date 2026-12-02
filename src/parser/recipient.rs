@@ -32,7 +32,7 @@ impl TryInto<Box<dyn Recipient + Send>> for RecipString {
     type Error = eyre::ErrReport;
     fn try_into(self) -> Result<Box<dyn Recipient + Send>, Self::Error> {
         use std::str::FromStr;
-        let recip_str = self.0.as_str();
+        let recip_str = self.0.trim();
         trace!("parsing recipient(s): {recip_str}");
         ssh_host_key_type(recip_str)?;
         macro_rules! try_recipients {
@@ -92,7 +92,18 @@ fn build_plugin_recip(
 #[cfg(test)]
 mod tests {
     use super::{RecipString, ssh_host_key_type};
-    use age::Recipient;
+    use age::{Recipient, pq};
+
+    #[test]
+    fn parses_pq_public_key_with_trailing_line_ending() {
+        let public_key = pq::Identity::generate().to_public();
+        for line_ending in ["\n", "\r\n"] {
+            let _recipient: Box<dyn Recipient + Send> =
+                RecipString::from(format!("{public_key}{line_ending}"))
+                    .try_into()
+                    .expect("parse a PQ public key read from a .pub file");
+        }
+    }
 
     #[test]
     fn unsupported_ssh_host_key_has_actionable_error() {
