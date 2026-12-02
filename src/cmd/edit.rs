@@ -18,7 +18,7 @@ use crate::{
 };
 
 use crate::util::secbuf::Decryptable;
-use age::Recipient;
+use age::{EncryptError, Recipient};
 use eyre::{Context, ContextCompat, bail, eyre};
 use log::info;
 use nom::AsBytes;
@@ -52,12 +52,6 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
         .chain::<std::iter::Once<Box<dyn Recipient + Send>>>(iter::once(id_parsed.recipient))
         .collect();
 
-    let encrypt_content = |v: Vec<u8>| -> eyre::Result<Vec<u8>> {
-        Ok(SecBuf::<Plain>::new(v)
-            .encrypt(recips.iter().map(|i| i.as_ref()))?
-            .inner())
-    };
-
     if PathBuf::from(&file).exists() {
         let buf = SecPath::<String, InRepo>::new(file.clone())
             .read_buffer()
@@ -74,7 +68,7 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
                 return Ok(());
             }
 
-            encrypt_content(edited.into_bytes())?
+            encrypt_content(edited.into_bytes(), &recips)?
         };
         let mut file = OpenOptions::new().write(true).truncate(true).open(&file)?;
 
@@ -84,7 +78,7 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
 
     let edited_buf_encrypted = {
         let edited = edit::edit(vec![])?;
-        encrypt_content(edited.into_bytes())?
+        encrypt_content(edited.into_bytes(), &recips)?
     };
 
     let mut target_file = fs::OpenOptions::new()
@@ -100,4 +94,56 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
     info!("edited file written");
 
     Ok(())
+}
+
+fn encrypt_content(
+    content: Vec<u8>,
+    recipients: &[Box<dyn Recipient + Send>],
+) -> eyre::Result<Vec<u8>> {
+    SecBuf::<Plain>::new(content)
+        .encrypt(recipients.iter().map(|recipient| recipient.as_ref()))
+        .map(SecBuf::inner)
+        .map_err(|error| {
+            let hint = match error.downcast_ref::<EncryptError>() {
+                Some(EncryptError::IncompatibleRecipients { l_labels, r_labels })
+                    if l_labels.contains("postquantum") != r_labels.contains("postquantum") =>
+                {
+                    "Cannot combine post-quantum and non-post-quantum recipients in one .age file. \
+                     Use all post-quantum or all non-post-quantum recipients in \
+                     `vaultix.identity` and `vaultix.extraRecipients`."
+                }
+                Some(EncryptError::IncompatibleRecipients { .. }) => {
+                    "Use keys with compatible age recipient labels in \
+                     `vaultix.identity` and `vaultix.extraRecipients`."
+                }
+                _ => return error,
+            };
+            error.wrap_err(hint)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EncryptError, Recipient, encrypt_content};
+
+    #[test]
+    fn edit_explains_post_quantum_recipient_mismatch() {
+        let pq = age::pq::Identity::generate().to_public();
+        #[expect(deprecated)]
+        let legacy = age::x25519::Identity::generate().to_public();
+        let mut recipients: Vec<Box<dyn Recipient + Send>> = vec![Box::new(pq), Box::new(legacy)];
+
+        for _ in 0..2 {
+            let error = encrypt_content(b"test secret".to_vec(), &recipients).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("post-quantum and non-post-quantum recipients"));
+            assert!(message.contains("vaultix.identity"));
+            assert!(message.contains("vaultix.extraRecipients"));
+            assert!(matches!(
+                error.downcast_ref::<EncryptError>(),
+                Some(EncryptError::IncompatibleRecipients { .. })
+            ));
+            recipients.reverse();
+        }
+    }
 }
