@@ -93,6 +93,11 @@ Since it inherited great compatibility of `age`, you could use [yubikey](https:/
 
 Age recipients that used as backup keys. Any of them can decrypt all secrets, just like the identity, making them equally critical as [identity](#identity).
 
+> [!WARNING]
+> `edit` encrypts each source `.age` file to the public key derived from `identity`
+> and every key in `extraRecipients`. Use either all post-quantum (PQ) or all
+> non-PQ recipients for that file. A mixed set causes `edit` to fail when saving.
+
 This option only takes effect after you finish [editing](/vaultix/nix-apps.html#edit) the secret file.
 In other words, changes to this value will not dynamically propagate to existing secrets.
 A single-line command to update all secrets globally with this option is currently unsupported
