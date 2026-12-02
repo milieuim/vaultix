@@ -208,11 +208,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_renc() {
+    fn test_renc_with_x25519() {
         #[expect(deprecated)]
         let key = age::x25519::Identity::generate();
         let pubkey = key.to_public();
 
+        let recipient_str = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
+        #[expect(deprecated)]
+        let recipient = age::x25519::Recipient::from_str(recipient_str).unwrap();
+
+        test_renc_impl(key, pubkey, recipient);
+    }
+
+    #[test]
+    fn test_renc_with_pq() {
+        let key = age::pq::Identity::generate();
+        let pubkey = key.to_public();
+
+        let recipient_str = &age::pq::Identity::generate().to_public().to_string();
+        let recipient = age::pq::Recipient::from_str(recipient_str).unwrap();
+
+        test_renc_impl(key, pubkey, recipient);
+    }
+
+    fn test_renc_impl<I, R>(key: I, pubkey: R, recipient: R)
+    where
+        I: Identity,
+        R: Recipient + Send,
+    {
         let plaintext = b"Hello world!";
 
         // Encrypt the plaintext to a ciphertext...
@@ -229,15 +252,10 @@ mod tests {
         };
 
         // 0x01
-        let new_recip_str = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
         let buf = SecBuf::<AgeEnc>::new(encrypted);
-        #[expect(deprecated)]
-        let r =
-            &age::x25519::Recipient::from_str(new_recip_str).unwrap() as &(dyn Recipient + Send);
-
         let boxed_key: Box<dyn Identity> = Box::new(key);
-
-        let _ = buf.renc(boxed_key.as_ref(), iter::once(r)).unwrap();
+        let recipient = &recipient as &(dyn Recipient + Send);
+        let _ = buf.renc(boxed_key.as_ref(), iter::once(recipient)).unwrap();
     }
 
     #[test]
