@@ -106,8 +106,7 @@ impl SecBuf<Plain> {
         recips: impl Iterator<Item = &'a (dyn Recipient + Send)>,
     ) -> Result<SecBuf<HostEnc>> {
         let recips = recips.map(|r| r as &dyn Recipient);
-        let encryptor =
-            age::Encryptor::with_recipients(recips).map_err(|_| eyre!("create encryptor err"))?;
+        let encryptor = age::Encryptor::with_recipients(recips)?;
 
         let buf = self.buf_ref();
         let mut enc_content = vec![];
