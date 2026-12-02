@@ -1,6 +1,6 @@
 use std::{fs, path::PathBuf};
 
-use eyre::{eyre, Context, ContextCompat};
+use eyre::{Context, ContextCompat, eyre};
 use log::info;
 use renc::CompleteProfile;
 use {argh::FromArgs, std::fmt::Debug};

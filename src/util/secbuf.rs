@@ -258,7 +258,11 @@ mod tests {
         let mut plaintext = Vec::new();
         assert!(reader.read_to_end(&mut plaintext).is_err());
 
-        assert!(SecBuf::<AgeEnc>::new(encrypted.clone()).decrypt(&key).is_err());
+        assert!(
+            SecBuf::<AgeEnc>::new(encrypted.clone())
+                .decrypt(&key)
+                .is_err()
+        );
         assert!(SecBuf::<HostEnc>::new(encrypted).decrypt(&key).is_err());
     }
 

@@ -272,10 +272,13 @@ impl TryInto<ParsedIdentity> for RawIdentity {
                 let scrypt_identity = age::scrypt::Identity::new(passphrase);
                 let reader = decryptor
                     .decrypt(std::iter::once(&scrypt_identity as &dyn age::Identity))
-                    .wrap_err_with(|| format!("decrypt identity file {identity_filename} failed"))?;
-                let idf = IdentityFile::from_buffer(BufReader::new(reader)).wrap_err_with(|| {
-                    format!("parse decrypted identity file {identity_filename} failed")
-                })?;
+                    .wrap_err_with(|| {
+                        format!("decrypt identity file {identity_filename} failed")
+                    })?;
+                let idf =
+                    IdentityFile::from_buffer(BufReader::new(reader)).wrap_err_with(|| {
+                        format!("parse decrypted identity file {identity_filename} failed")
+                    })?;
 
                 #[cfg(feature = "plugin")]
                 let idf = idf.with_callbacks(UiCallbacks::new());
@@ -420,7 +423,11 @@ done
         decrypt(encrypt(parsed.recipient.as_ref()), &id);
 
         let pinentry = std::fs::read_to_string(&pinentry_path).unwrap();
-        std::fs::write(&pinentry_path, pinentry.replace("D testpass", "D wrongpass")).unwrap();
+        std::fs::write(
+            &pinentry_path,
+            pinentry.replace("D testpass", "D wrongpass"),
+        )
+        .unwrap();
         let wrong_passphrase: Result<ParsedIdentity, _> =
             RawIdentity(id_path.to_string_lossy().to_string()).try_into();
         unsafe {
