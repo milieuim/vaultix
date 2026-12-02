@@ -41,16 +41,16 @@ It decrypting secrets into this directory, with generation number like `/run/vau
 example:
 
 ```nix
-hostPubkey = "ssh-ed25519 AAAAC3Nz....."
+hostPubkey = "age1pq1....."
 # or
-hostPubkey = ./ssh_host_ed25519_key.pub # no one like this i think
+hostPubkey = ./age_host_key.pub # no one like this i think
 ```
 
-ssh public key of the hostKey. This is different from every host, since each generates host key while initial booting.
+age or ssh public key of the hostKey. This is different from every host, since each generates host key while initial booting.
 
-Get this of remote machine by: `ssh-keyscan ip`. Supports `ed25519` and `rsa` type.
+For age public key, generate one using `rage-keygen -pq ...` or `age-keygen -pq ...` and copy the public key from the console output. Note that it's better to generate post-quantum keys to protect your secrets from the *harvest now, decrypt later* attack. Using classic keys is no longer recommended, see [here](https://age-encryption.org/pq-warning) for more information.
 
-You could find it in `/etc/ssh/` near host ssh private key, with `.pub` suffix.
+For ssh public key, get it of remote machine by: `ssh-keyscan ip`. Supports `ed25519` and `rsa` type. You could find it in `/etc/ssh/` near host ssh private key, with `.pub` suffix. However, encrypting to ssh keys is no longer recommended.
 
 This could be either literal string or path, the previous one is more recommended.
 
@@ -73,6 +73,10 @@ format:
   {
     path = "/path/to/ssh_host_ed25519_key";
     type = "ed25519";
+  }
+  {
+    path = "/path/to/age_host_key"
+    type = "age";
   }
 ]
 ```
