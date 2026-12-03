@@ -6,7 +6,8 @@ use std::{
 };
 
 use crate::util::{
-    secbuf::{AgeEnc, Plain, SecBuf},
+    pqc,
+    secbuf::{AgeEnc, Encrypted, Plain, SecBuf},
     secmap::{GetSec, SecPath},
 };
 use crate::{
@@ -61,6 +62,14 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
         encrypt_content(Vec::new(), &recips)?;
     }
 
+    let encrypt_and_warn = |content: Vec<u8>| -> eyre::Result<Vec<u8>> {
+        let encrypted = encrypt_content(content, &recips)?;
+        if !encrypted.post_quantum {
+            pqc::warn_not_post_quantum(&file);
+        }
+        Ok(encrypted.ciphertext.inner())
+    };
+
     if PathBuf::from(&file).exists() {
         let buf = SecPath::<String, InRepo>::new(file.clone())
             .read_buffer()
@@ -77,7 +86,7 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
                 return Ok(());
             }
 
-            encrypt_content(edited.into_bytes(), &recips)?
+            encrypt_and_warn(edited.into_bytes())?
         };
         let mut file = OpenOptions::new().write(true).truncate(true).open(&file)?;
 
@@ -87,7 +96,7 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
 
     let edited_buf_encrypted = {
         let edited = edit::edit(vec![])?;
-        encrypt_content(edited.into_bytes(), &recips)?
+        encrypt_and_warn(edited.into_bytes())?
     };
 
     let mut target_file = fs::OpenOptions::new()
@@ -118,10 +127,9 @@ fn recipient_summary(recipient: &str) -> String {
 fn encrypt_content(
     content: Vec<u8>,
     recipients: &[Box<dyn Recipient + Send>],
-) -> eyre::Result<Vec<u8>> {
+) -> eyre::Result<Encrypted> {
     SecBuf::<Plain>::new(content)
         .encrypt(recipients.iter().map(|recipient| recipient.as_ref()))
-        .map(SecBuf::inner)
         .map_err(|error| {
             let hint = match error.downcast_ref::<EncryptError>() {
                 Some(EncryptError::IncompatibleRecipients { l_labels, r_labels })

@@ -122,7 +122,8 @@ mod tests {
                     .expect("parse an upper-case age recipient");
             let ciphertext = SecBuf::<Plain>::new(b"test secret".to_vec())
                 .encrypt(std::iter::once(recipient.as_ref()))
-                .unwrap();
+                .unwrap()
+                .ciphertext;
             assert_eq!(
                 ciphertext.decrypt(identity).unwrap().inner(),
                 b"test secret"

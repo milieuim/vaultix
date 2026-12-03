@@ -14,6 +14,7 @@ use crate::{
     parser::recipient::RecipString,
     profile,
     util::{
+        pqc,
         secbuf::{Decryptable, Plain, SecBuf},
         secmap::{InRepo, SecPathBuf},
     },
@@ -123,6 +124,7 @@ impl<'a> RencInstance<'a> {
                     };
 
                 s.spawn(move || {
+                    let mut warned_not_post_quantum = false;
                     for (_, inrepo_path) in v.iter() {
                         if let Err(e) = inrepo_path
                             .path
@@ -172,7 +174,16 @@ impl<'a> RencInstance<'a> {
                         };
 
                         let ctt = match buf.clone().encrypt(iter::once(recip.as_ref())) {
-                            Ok(o) => o,
+                            Ok(encrypted) => {
+                                if !encrypted.post_quantum && !warned_not_post_quantum {
+                                    warned_not_post_quantum = true;
+                                    pqc::warn_not_post_quantum(format_args!(
+                                        "The cache of host `{}`",
+                                        h.id()
+                                    ));
+                                }
+                                encrypted.ciphertext
+                            }
                             Err(e) => {
                                 error!("encrypt failed for {inrepo_path}: {e}");
                                 res.lock()
