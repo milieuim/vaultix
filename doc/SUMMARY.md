@@ -13,6 +13,7 @@
     - [BeforeUserBorn](./option-beforeUserBorn.md)
 - [Nix Apps](./nix-apps.md)
 - [Cheat Sheet](./cheat-sheet.md)
+- [Migrate to Post-Quantum Keys](./pq-migration.md)
 - [Development](./develop.md)
 - [Test Coverage](./coverage.md)
 - [Advanced](./advanced.md)
