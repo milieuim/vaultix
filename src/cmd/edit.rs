@@ -76,14 +76,23 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
             .map(SecBuf::<AgeEnc>::from)?
             .decrypt(id_parsed.identity.as_ref())?
             .inner();
+        let decrypted_with_other_key = id_parsed.decrypted_with_other_key.get();
         let pre_hash = blake3::hash(buf.as_slice());
 
         let edited_buf_encrypted = {
             let edited = edit::edit(buf)?;
 
             if blake3::hash(edited.as_bytes()) == pre_hash {
-                info!("file unchange");
-                return Ok(());
+                if !decrypted_with_other_key {
+                    info!("file unchange");
+                    return Ok(());
+                }
+                // An older key in the identity file opened the file, for example during a
+                // move to post-quantum keys. Save it for the current keys.
+                info!(
+                    "{file} is unchanged, but an older key in the identity file decrypted it. \
+                     Re-encrypting it to the current keys."
+                );
             }
 
             encrypt_and_warn(edited.into_bytes())?
@@ -152,8 +161,32 @@ fn encrypt_content(
 #[cfg(test)]
 mod tests {
     use super::{EditSubCmd, EncryptError, Recipient, edit, encrypt_content};
+    use crate::util::secbuf::{AgeEnc, Decryptable, Plain, SecBuf};
     use age::secrecy::ExposeSecret;
-    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+        sync::{Mutex, MutexGuard},
+    };
+
+    /// Tests that set the editor run one at a time.
+    static EDITOR: Mutex<()> = Mutex::new(());
+
+    /// Makes `edit` run a shell script as the editor until the guard is dropped.
+    fn use_editor(dir: &Path, script: &str) -> MutexGuard<'static, ()> {
+        let guard = EDITOR
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let editor = dir.join("editor.sh");
+        fs::write(&editor, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+        unsafe {
+            std::env::set_var("VISUAL", &editor);
+            std::env::set_var("EDITOR", &editor);
+        }
+        guard
+    }
 
     /// Returns a new directory and the path of a post-quantum identity file in it.
     fn identity_fixture(name: &str) -> (PathBuf, String) {
@@ -195,17 +228,7 @@ mod tests {
     fn edit_checks_recipients_before_opening_editor() {
         let (dir, identity) = identity_fixture("recipient_check");
         let marker = dir.join("editor-opened");
-        let editor = dir.join("editor.sh");
-        fs::write(
-            &editor,
-            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
-        unsafe {
-            std::env::set_var("VISUAL", &editor);
-            std::env::set_var("EDITOR", &editor);
-        }
+        let _editor = use_editor(&dir, &format!("touch '{}'", marker.display()));
         #[expect(deprecated)]
         let legacy = age::x25519::Identity::generate().to_public().to_string();
         let target = dir.join("new.age");
@@ -223,6 +246,57 @@ mod tests {
             "the editor opened before the recipient check"
         );
         assert!(!target.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn edit_reencrypts_unchanged_file_opened_with_older_key() {
+        let (dir, _) = identity_fixture("older_key");
+        let pq = age::pq::Identity::generate();
+        #[expect(deprecated)]
+        let classic = age::x25519::Identity::generate();
+        let identity = dir.join("pq-then-classic.txt");
+        fs::write(
+            &identity,
+            format!(
+                "{}\n{}\n",
+                pq.to_string().expose_secret(),
+                classic.to_string().expose_secret()
+            ),
+        )
+        .unwrap();
+        let _editor = use_editor(&dir, "exit 0");
+        let encrypt = |recipient: &(dyn Recipient + Send)| {
+            SecBuf::<Plain>::new(b"test secret".to_vec())
+                .encrypt(std::iter::once(recipient))
+                .unwrap()
+                .ciphertext
+                .inner()
+        };
+        let edit_unchanged = |file: &Path| {
+            edit(EditSubCmd {
+                file: file.to_string_lossy().into_owned(),
+                identity: Some(identity.to_string_lossy().into_owned()),
+                recipient: vec![],
+            })
+            .unwrap()
+        };
+
+        // The first key already opens this file, so `edit` leaves it alone.
+        let current = dir.join("current.age");
+        let current_bytes = encrypt(&pq.to_public());
+        fs::write(&current, &current_bytes).unwrap();
+        edit_unchanged(&current);
+        assert_eq!(fs::read(&current).unwrap(), current_bytes);
+
+        // Only the older key opens this file, so `edit` saves it for the first key.
+        let older = dir.join("older.age");
+        fs::write(&older, encrypt(&classic.to_public())).unwrap();
+        edit_unchanged(&older);
+        let rewritten = SecBuf::<AgeEnc>::new(fs::read(&older).unwrap());
+        assert_eq!(rewritten.decrypt(&pq).unwrap().inner(), b"test secret");
+        assert!(rewritten.decrypt(&classic).is_err());
         let _ = fs::remove_dir_all(dir);
     }
 
