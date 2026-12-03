@@ -53,10 +53,7 @@ impl<'a> CompleteProfile<'a> {
         materia.clean_outdated(cache_path)?;
         materia.retain_noexist();
 
-        let ParsedIdentity {
-            identity,
-            recipient: _,
-        } = RawIdentity::from(identity).try_into()?;
+        let ParsedIdentity { identity, .. } = RawIdentity::from(identity).try_into()?;
 
         materia.build_instance().makeup(&ctx, identity)
     }

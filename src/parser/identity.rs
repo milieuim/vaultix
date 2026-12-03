@@ -6,6 +6,7 @@ use age_core::format::{FileKey, Stanza};
 use eyre::{Context, eyre};
 use log::{debug, warn};
 use serde::Deserialize;
+use std::{cell::Cell, rc::Rc};
 
 use super::super::util::callback::{UiCallbacks, read_secret};
 
@@ -15,6 +16,8 @@ pub struct RawIdentity(String);
 pub struct ParsedIdentity {
     pub identity: Box<dyn Identity>,
     pub recipient: Box<dyn Recipient + Send>,
+    /// Set when `identity` decrypted a file with a key other than the key of `recipient`.
+    pub decrypted_with_other_key: Rc<Cell<bool>>,
 }
 
 impl From<String> for RawIdentity {
@@ -28,6 +31,7 @@ impl ParsedIdentity {
         Self {
             identity,
             recipient,
+            decrypted_with_other_key: Rc::default(),
         }
     }
     pub fn _get_identity(&self) -> &dyn Identity {
@@ -39,19 +43,39 @@ impl ParsedIdentity {
 }
 
 /// Every key of one identity file, tried in file order like `age --decrypt -i FILE`.
-struct IdentityList(Vec<Box<dyn Identity + Send + Sync>>);
+struct IdentityList {
+    identities: Vec<Box<dyn Identity + Send + Sync>>,
+    /// The index of the key that `edit` encrypts to, if Vaultix can tell.
+    encryption_key: Option<usize>,
+    decrypted_with_other_key: Rc<Cell<bool>>,
+}
+
+impl IdentityList {
+    fn unwrap_with(
+        &self,
+        unwrap: impl Fn(&dyn Identity) -> Option<Result<FileKey, age::DecryptError>>,
+    ) -> Option<Result<FileKey, age::DecryptError>> {
+        let (index, result) =
+            self.identities
+                .iter()
+                .enumerate()
+                .find_map(|(index, identity)| {
+                    unwrap(identity.as_ref()).map(|result| (index, result))
+                })?;
+        if result.is_ok() && self.encryption_key.is_some_and(|key| key != index) {
+            self.decrypted_with_other_key.set(true);
+        }
+        Some(result)
+    }
+}
 
 impl Identity for IdentityList {
     fn unwrap_stanza(&self, stanza: &Stanza) -> Option<Result<FileKey, age::DecryptError>> {
-        self.0
-            .iter()
-            .find_map(|identity| identity.unwrap_stanza(stanza))
+        self.unwrap_with(|identity| identity.unwrap_stanza(stanza))
     }
 
     fn unwrap_stanzas(&self, stanzas: &[Stanza]) -> Option<Result<FileKey, age::DecryptError>> {
-        self.0
-            .iter()
-            .find_map(|identity| identity.unwrap_stanzas(stanzas))
+        self.unwrap_with(|identity| identity.unwrap_stanzas(stanzas))
     }
 }
 
@@ -117,10 +141,22 @@ fn from_identity_file(
     let identities = identity_file
         .into_identities()
         .wrap_err_with(|| format!("load the keys of identity file {filename} failed"))?;
-    Ok(ParsedIdentity::from_exist(
-        Box::new(IdentityList(identities)),
+    // Each key line is one entry of the identity file, so the first native line is the
+    // key of `recipient`. Without a native key, Vaultix cannot tell which key it is.
+    let encryption_key = key_lines
+        .iter()
+        .position(|line| matches!(line, KeyLine::Classic | KeyLine::PostQuantum))
+        .filter(|_| key_lines.len() == identities.len());
+    let decrypted_with_other_key = Rc::new(Cell::new(false));
+    Ok(ParsedIdentity {
+        identity: Box::new(IdentityList {
+            identities,
+            encryption_key,
+            decrypted_with_other_key: Rc::clone(&decrypted_with_other_key),
+        }),
         recipient,
-    ))
+        decrypted_with_other_key,
+    })
 }
 
 fn unusable_identity_error(
@@ -576,8 +612,10 @@ done
         let parsed: Result<ParsedIdentity, _> =
             RawIdentity(path.to_string_lossy().to_string()).try_into();
         let parsed = parsed.expect("parse an identity file with two keys");
-        assert_decrypts(encrypt_to(&classic.to_public()), parsed.identity.as_ref());
         assert_decrypts(encrypt_to(&pq.to_public()), parsed.identity.as_ref());
+        assert!(!parsed.decrypted_with_other_key.get());
+        assert_decrypts(encrypt_to(&classic.to_public()), parsed.identity.as_ref());
+        assert!(parsed.decrypted_with_other_key.get());
         assert_decrypts(encrypt_to(parsed.recipient.as_ref()), &pq);
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
