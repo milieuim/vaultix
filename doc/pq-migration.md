@@ -1,6 +1,8 @@
 # Migrate to Post-Quantum Keys
 
-Vaultix supports post-quantum (PQ) age keys. A PQ key combines ML-KEM-768 with X25519. Classic keys are X25519 age keys (`age1...`, `AGE-SECRET-KEY-1...`) and SSH keys (`ssh-ed25519`, `ssh-rsa`). A future quantum computer could break classic keys, so an attacker who records your ciphertexts today could decrypt them later. For more information, see the [age post-quantum warning](https://age-encryption.org/pq-warning).
+Vaultix supports post-quantum (PQ) age keys. A PQ key combines ML-KEM-768 with X25519. Classic keys are X25519 age keys (`age1...`, `AGE-SECRET-KEY-1...`) and SSH keys (`ssh-ed25519`, `ssh-rsa`). They use elliptic curve cryptography or RSA, which a future quantum computer could break. Future improvements to attack algorithms could also make this possible sooner. An attacker who records your ciphertexts today could decrypt them later.
+
+In October 2026, NIST set a schedule for these algorithms. NIST will deprecate RSA and elliptic curve cryptography after 2030 and disallow them under its standards after 2035 ([NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/final)). For more information about age keys, see the [age post-quantum warning](https://age-encryption.org/pq-warning).
 
 Vaultix uses keys in two places. You can migrate them separately:
 
