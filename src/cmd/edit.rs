@@ -46,11 +46,20 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
 
     let recips: Vec<Box<dyn Recipient + Send>> = recipient
         .into_iter()
-        .map(|s| {
-            TryInto::<Box<dyn Recipient + Send>>::try_into(RecipString::from(s)).expect("convert")
+        .map(|recipient| {
+            let summary = recipient_summary(&recipient);
+            RecipString::from(recipient).try_into().wrap_err_with(|| {
+                format!("Invalid recipient `{summary}` in `vaultix.extraRecipients`")
+            })
         })
-        .chain::<std::iter::Once<Box<dyn Recipient + Send>>>(iter::once(id_parsed.recipient))
-        .collect();
+        .chain(iter::once(Ok(id_parsed.recipient)))
+        .collect::<eyre::Result<_>>()?;
+
+    // Check the recipients before the editor opens, so that an incompatible set does not
+    // discard the edits.
+    if recips.len() > 1 {
+        encrypt_content(Vec::new(), &recips)?;
+    }
 
     if PathBuf::from(&file).exists() {
         let buf = SecPath::<String, InRepo>::new(file.clone())
@@ -96,6 +105,16 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
     Ok(())
 }
 
+/// Long post-quantum keys would flood the error message.
+fn recipient_summary(recipient: &str) -> String {
+    let recipient = recipient.trim();
+    if recipient.chars().count() > 40 {
+        format!("{}…", recipient.chars().take(32).collect::<String>())
+    } else {
+        recipient.to_owned()
+    }
+}
+
 fn encrypt_content(
     content: Vec<u8>,
     recipients: &[Box<dyn Recipient + Send>],
@@ -124,7 +143,80 @@ fn encrypt_content(
 
 #[cfg(test)]
 mod tests {
-    use super::{EncryptError, Recipient, encrypt_content};
+    use super::{EditSubCmd, EncryptError, Recipient, edit, encrypt_content};
+    use age::secrecy::ExposeSecret;
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+
+    /// Returns a new directory and the path of a post-quantum identity file in it.
+    fn identity_fixture(name: &str) -> (PathBuf, String) {
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("vaultix_edit_{name}_{epoch}"));
+        fs::create_dir_all(&dir).unwrap();
+        let identity = dir.join("identity.txt");
+        let key = age::pq::Identity::generate();
+        fs::write(&identity, key.to_string().expose_secret()).unwrap();
+        let identity = identity.to_string_lossy().into_owned();
+        (dir, identity)
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn edit_reports_invalid_recipient() {
+        let (dir, identity) = identity_fixture("invalid_recipient");
+        let target = dir.join("new.age");
+        let error = edit(EditSubCmd {
+            file: target.to_string_lossy().into_owned(),
+            identity: Some(identity),
+            recipient: vec!["age1notarecipient".to_owned()],
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("Invalid recipient `age1notarecipient`"),
+            "{error}"
+        );
+        assert!(!target.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn edit_checks_recipients_before_opening_editor() {
+        let (dir, identity) = identity_fixture("recipient_check");
+        let marker = dir.join("editor-opened");
+        let editor = dir.join("editor.sh");
+        fs::write(
+            &editor,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+        unsafe {
+            std::env::set_var("VISUAL", &editor);
+            std::env::set_var("EDITOR", &editor);
+        }
+        #[expect(deprecated)]
+        let legacy = age::x25519::Identity::generate().to_public().to_string();
+        let target = dir.join("new.age");
+
+        let error = edit(EditSubCmd {
+            file: target.to_string_lossy().into_owned(),
+            identity: Some(identity),
+            recipient: vec![legacy],
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("Cannot combine post-quantum"), "{error}");
+        assert!(
+            !marker.exists(),
+            "the editor opened before the recipient check"
+        );
+        assert!(!target.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn edit_explains_post_quantum_recipient_mismatch() {
