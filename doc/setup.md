@@ -38,7 +38,7 @@ You could also find the minimal complete nixos configuration on [CI VM test](htt
                     settings.hostPubkey = "age1pq1...";
                     settings.hostKeys = [
                       {
-                        path = "/path/to/age_host_key"
+                        path = "/path/to/age_host_key";
                         type = "age";
                       }
                     ];
