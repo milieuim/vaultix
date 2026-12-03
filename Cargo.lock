@@ -2285,6 +2285,7 @@ name = "vaultix"
 version = "0.3.0"
 dependencies = [
  "age",
+ "age-core",
  "argh",
  "blake3",
  "console",

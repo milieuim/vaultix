@@ -13,7 +13,9 @@ default = ["plugin"]
 plugin = ["age/plugin"]
 
 [dependencies]
-age = { version = "0.13.0", features = ["ssh"]}
+# Keep the X25519 and SSH recipients enabled if a future age release disables them by default.
+age = { version = "0.13.0", features = ["ssh", "legacy"]}
+age-core = "0.13.0"
 argh = "0.1.13"
 blake3 = "1.8.3"
 console = "0.16.2"
