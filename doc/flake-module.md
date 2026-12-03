@@ -70,6 +70,10 @@ Supports age native secrets (recommend protected with passphrase), this could be
 
 This is *the identity* that could decrypt all of your secret, take care of it.
 
+An identity file can contain more than one key. Vaultix tries each key in file order to decrypt a secret. [edit](/vaultix/nix-apps.html#edit) encrypts to only one key: the first `AGE-SECRET-KEY-` line, or a plugin key if the file has no such line.
+
+To migrate to a post-quantum (PQ) key, add the new `AGE-SECRET-KEY-PQ-1...` line above the old key. Keep the old key in the file while any secret is still encrypted to it. If a non-PQ `AGE-SECRET-KEY-1...` line comes before a PQ line, Vaultix logs a warning, because `edit` would not use the PQ key. After the switch, [extraRecipients](#extrarecipients) must also contain only PQ keys.
+
 > Every `path` type variable in your nix configuration will load file to nix store, eventually shows as string of absolute path to nix store.
 > The exception is an `identity` outside your flake: Vaultix does not copy it, and reads it when you run `edit` or `renc`.
 

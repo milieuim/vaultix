@@ -1,6 +1,10 @@
-use age::{Identity, IdentityFile, Recipient};
+use age::{
+    Identity, IdentityFile, NoCallbacks, Recipient,
+    secrecy::{ExposeSecret, SecretSlice},
+};
+use age_core::format::{FileKey, Stanza};
 use eyre::{Context, eyre};
-use log::debug;
+use log::{debug, warn};
 use serde::Deserialize;
 
 use super::super::util::callback::{UiCallbacks, read_secret};
@@ -34,6 +38,112 @@ impl ParsedIdentity {
     }
 }
 
+/// Every key of one identity file, tried in file order like `age --decrypt -i FILE`.
+struct IdentityList(Vec<Box<dyn Identity + Send + Sync>>);
+
+impl Identity for IdentityList {
+    fn unwrap_stanza(&self, stanza: &Stanza) -> Option<Result<FileKey, age::DecryptError>> {
+        self.0
+            .iter()
+            .find_map(|identity| identity.unwrap_stanza(stanza))
+    }
+
+    fn unwrap_stanzas(&self, stanzas: &[Stanza]) -> Option<Result<FileKey, age::DecryptError>> {
+        self.0
+            .iter()
+            .find_map(|identity| identity.unwrap_stanzas(stanzas))
+    }
+}
+
+/// The kind of a key line in an identity file, judged only by its prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyLine {
+    Classic,
+    PostQuantum,
+    LowerCaseNative,
+    Other,
+}
+
+fn classify_key_lines(contents: &[u8]) -> Vec<KeyLine> {
+    contents
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.trim_ascii().is_empty() && !line.starts_with(b"#"))
+        .map(|line| {
+            if line.starts_with(b"AGE-SECRET-KEY-PQ-1") {
+                KeyLine::PostQuantum
+            } else if line.starts_with(b"AGE-SECRET-KEY-1") {
+                KeyLine::Classic
+            } else if line.starts_with(b"age-secret-key-") {
+                KeyLine::LowerCaseNative
+            } else {
+                KeyLine::Other
+            }
+        })
+        .collect()
+}
+
+/// age derives recipients for native keys first, in file order, so `edit` encrypts to the
+/// first native key. Returns true when that key is not post-quantum but a later key is.
+fn post_quantum_key_is_not_first(key_lines: &[KeyLine]) -> bool {
+    let first_native = key_lines
+        .iter()
+        .find(|line| matches!(line, KeyLine::Classic | KeyLine::PostQuantum));
+    first_native == Some(&KeyLine::Classic) && key_lines.contains(&KeyLine::PostQuantum)
+}
+
+/// Decrypts with every key in the identity file and encrypts to the first recipient.
+fn from_identity_file(
+    identity_file: IdentityFile<NoCallbacks>,
+    key_lines: &[KeyLine],
+    filename: &str,
+) -> Result<ParsedIdentity> {
+    #[cfg(feature = "plugin")]
+    let identity_file = identity_file.with_callbacks(UiCallbacks::new());
+
+    if post_quantum_key_is_not_first(key_lines) {
+        warn!(
+            "Identity file {filename} has an AGE-SECRET-KEY-1 key before an AGE-SECRET-KEY-PQ-1 key. \
+             `edit` encrypts only to the first of these keys, so edited secrets are not \
+             post-quantum. Move the AGE-SECRET-KEY-PQ-1 line above the AGE-SECRET-KEY-1 line."
+        );
+    }
+
+    let recipient = identity_file
+        .to_recipients()
+        .wrap_err_with(|| format!("derive a recipient from identity file {filename} failed"))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| eyre!("identity file {filename} contains no identity"))?;
+    let identities = identity_file
+        .into_identities()
+        .wrap_err_with(|| format!("load the keys of identity file {filename} failed"))?;
+    Ok(ParsedIdentity::from_exist(
+        Box::new(IdentityList(identities)),
+        recipient,
+    ))
+}
+
+fn unusable_identity_error(
+    filename: &str,
+    key_lines: &[KeyLine],
+    identity_file_error: io::Error,
+    ssh_error: io::Error,
+) -> eyre::Report {
+    let mut message = format!(
+        "Cannot use {filename} as an identity. Vaultix accepts an age identity file, a \
+         passphrase-encrypted age identity file, or an Ed25519 or RSA SSH private key.\n\
+         As an age identity file: {identity_file_error}\n\
+         As an SSH private key: {ssh_error}"
+    );
+    if key_lines.contains(&KeyLine::LowerCaseNative) {
+        message.push_str(
+            "\nHint: age 0.13 accepts native identities only in upper case. Write the key \
+             line in upper case, starting with `AGE-SECRET-KEY-`.",
+        );
+    }
+    eyre!(message)
+}
+
 use std::io::{self, BufReader, Read};
 enum PeekState {
     Peeking { consumed: usize },
@@ -59,19 +169,6 @@ impl<R: io::Read> PeekableReader<R> {
         Self {
             inner: BufReader::with_capacity(PEEKABLE_SIZE, inner),
             state: PeekState::Peeking { consumed: 0 },
-        }
-    }
-
-    fn reset(&mut self) -> io::Result<()> {
-        match &mut self.state {
-            PeekState::Peeking { consumed } => {
-                *consumed = 0;
-                Ok(())
-            }
-            PeekState::Reading => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Tried to reset after the underlying buffer was exceeded.",
-            )),
         }
     }
 }
@@ -231,29 +328,16 @@ impl TryInto<ParsedIdentity> for RawIdentity {
                 "No identity found, require `vaultix.settings.identity`."
             ))
         } else {
-            let identity_file_result = IdentityFile::from_file(identity_filename.clone())
-                .map_err(|e| eyre!("import from identity file {identity_filename} error: {e}"));
-
-            #[cfg(feature = "plugin")]
-            let identity_file = identity_file_result.map(|i| i.with_callbacks(UiCallbacks::new()));
-            #[cfg(not(feature = "plugin"))]
-            let identity_file = identity_file_result;
-
-            if let Ok(idf) = identity_file {
-                let recip = idf
-                    .to_recipients()
-                    .wrap_err_with(|| "transform to recipient fail")
-                    .map(|o| o.into_iter().next());
-
-                let ident = idf
-                    .into_identities()
-                    .wrap_err_with(|| "transform to identity fail")
-                    .map(|o| o.into_iter().next());
-
-                if let (Ok(Some(r)), Ok(Some(i))) = (recip, ident) {
-                    return Ok(ParsedIdentity::from_exist(i, r));
+            let contents = std::fs::read(&identity_filename)
+                .map(SecretSlice::from)
+                .wrap_err_with(|| format!("read identity file {identity_filename} failed"))?;
+            let key_lines = classify_key_lines(contents.expose_secret());
+            let identity_file_error = match IdentityFile::from_buffer(contents.expose_secret()) {
+                Ok(identity_file) => {
+                    return from_identity_file(identity_file, &key_lines, &identity_filename);
                 }
-            }
+                Err(error) => error,
+            };
 
             // check for encrypted identity file (age -p)
             let decryptor = std::fs::File::open(&identity_filename)
@@ -270,32 +354,27 @@ impl TryInto<ParsedIdentity> for RawIdentity {
                 .map_err(|e| eyre!("Failed to read passphrase: {e}"))?;
 
                 let scrypt_identity = age::scrypt::Identity::new(passphrase);
-                let reader = decryptor
+                let mut reader = decryptor
                     .decrypt(std::iter::once(&scrypt_identity as &dyn age::Identity))
                     .wrap_err_with(|| {
                         format!("decrypt identity file {identity_filename} failed")
                     })?;
-                let idf =
-                    IdentityFile::from_buffer(BufReader::new(reader)).wrap_err_with(|| {
+                // Reserve space up front, so that growing the buffer does not leave copies of
+                // the identity in freed memory.
+                let mut decrypted = Vec::with_capacity(8 * 1024);
+                reader.read_to_end(&mut decrypted).wrap_err_with(|| {
+                    format!("decrypt identity file {identity_filename} failed")
+                })?;
+                let decrypted = SecretSlice::from(decrypted);
+                let identity_file = IdentityFile::from_buffer(decrypted.expose_secret())
+                    .wrap_err_with(|| {
                         format!("parse decrypted identity file {identity_filename} failed")
                     })?;
-
-                #[cfg(feature = "plugin")]
-                let idf = idf.with_callbacks(UiCallbacks::new());
-
-                let recipient = idf
-                    .to_recipients()
-                    .wrap_err_with(|| "transform decrypted identity to recipient failed")?
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| eyre!("decrypted identity file contains no recipient"))?;
-                let identity = idf
-                    .into_identities()
-                    .wrap_err_with(|| "transform decrypted identity failed")?
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| eyre!("decrypted identity file contains no identity"))?;
-                return Ok(ParsedIdentity::from_exist(identity, recipient));
+                return from_identity_file(
+                    identity_file,
+                    &classify_key_lines(decrypted.expose_secret()),
+                    &identity_filename,
+                );
             }
 
             // single multi-line ssh key handle
@@ -306,22 +385,23 @@ impl TryInto<ParsedIdentity> for RawIdentity {
 
             match age::ssh::Identity::from_buffer(&mut reader, Some(identity_filename.clone())) {
                 Ok(age::ssh::Identity::Unsupported(k)) => {
-                    return Err(eyre!("unsupported key: {identity_filename}, {k:#?}"));
+                    Err(eyre!("unsupported key: {identity_filename}, {k:#?}"))
                 }
                 Ok(identity) => {
                     let ident = Box::new(identity.clone().with_callbacks(UiCallbacks::new()));
                     #[expect(deprecated)]
                     match age::ssh::Recipient::try_from(identity).map(Box::new) {
-                        Ok(recip) => return Ok(ParsedIdentity::from_exist(ident, recip)),
-                        Err(e) => {
-                            return Err(eyre!("failed converting ssh key to recipient: {e:#?}"));
-                        }
+                        Ok(recip) => Ok(ParsedIdentity::from_exist(ident, recip)),
+                        Err(e) => Err(eyre!("failed converting ssh key to recipient: {e:#?}")),
                     }
                 }
-                Err(_) => (),
+                Err(ssh_error) => Err(unusable_identity_error(
+                    &identity_filename,
+                    &key_lines,
+                    identity_file_error,
+                    ssh_error,
+                )),
             }
-            reader.reset()?;
-            Err(eyre!("handle ssh key fail"))
         }
     }
 }
@@ -338,7 +418,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn test_encrypted_identity_parsing() {
-        // Keep the first identity when the file contains more than one.
+        // Decrypt with every identity and encrypt to the first one.
         #[expect(deprecated)]
         let id = age::x25519::Identity::generate();
         let binding = id.to_string();
@@ -420,6 +500,7 @@ done
         };
 
         decrypt(encrypt(&id.to_public()), parsed.identity.as_ref());
+        decrypt(encrypt(&second_id.to_public()), parsed.identity.as_ref());
         decrypt(encrypt(parsed.recipient.as_ref()), &id);
 
         let pinentry = std::fs::read_to_string(&pinentry_path).unwrap();
@@ -446,5 +527,103 @@ done
         );
 
         let _ = std::fs::remove_dir_all(temp_dir);
+    }
+
+    fn write_identity_file(name: &str, contents: &str) -> std::path::PathBuf {
+        let epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!("vaultix_identity_{name}_{epoch}"));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let path = temp_dir.join("identity.txt");
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn encrypt_to(recipient: &dyn age::Recipient) -> Vec<u8> {
+        let mut ciphertext = Vec::new();
+        let encryptor = age::Encryptor::with_recipients(std::iter::once(recipient)).unwrap();
+        let mut writer = encryptor.wrap_output(&mut ciphertext).unwrap();
+        writer.write_all(b"test secret").unwrap();
+        writer.finish().unwrap();
+        ciphertext
+    }
+
+    fn assert_decrypts(ciphertext: Vec<u8>, identity: &dyn age::Identity) {
+        let decryptor = age::Decryptor::new(ciphertext.as_slice()).unwrap();
+        let mut reader = decryptor.decrypt(std::iter::once(identity)).unwrap();
+        let mut plaintext = Vec::new();
+        reader.read_to_end(&mut plaintext).unwrap();
+        assert_eq!(plaintext.as_slice(), b"test secret");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn decrypts_with_every_key_and_encrypts_to_first_native_key() {
+        #[expect(deprecated)]
+        let classic = age::x25519::Identity::generate();
+        let pq = age::pq::Identity::generate();
+        let path = write_identity_file(
+            "pq_first",
+            &format!(
+                "# new key first\n{}\n\n{}\n",
+                pq.to_string().expose_secret(),
+                classic.to_string().expose_secret()
+            ),
+        );
+
+        let parsed: Result<ParsedIdentity, _> =
+            RawIdentity(path.to_string_lossy().to_string()).try_into();
+        let parsed = parsed.expect("parse an identity file with two keys");
+        assert_decrypts(encrypt_to(&classic.to_public()), parsed.identity.as_ref());
+        assert_decrypts(encrypt_to(&pq.to_public()), parsed.identity.as_ref());
+        assert_decrypts(encrypt_to(parsed.recipient.as_ref()), &pq);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn detects_post_quantum_key_after_classic_key() {
+        use KeyLine::*;
+        let lines = |contents: &str| classify_key_lines(contents.as_bytes());
+        assert_eq!(
+            lines("# comment\nAGE-SECRET-KEY-1A\r\n\nAGE-SECRET-KEY-PQ-1B\nAGE-PLUGIN-X-1C\n"),
+            [Classic, PostQuantum, Other]
+        );
+        assert!(post_quantum_key_is_not_first(&[Classic, PostQuantum]));
+        assert!(post_quantum_key_is_not_first(&[
+            Other,
+            Classic,
+            PostQuantum
+        ]));
+        assert!(!post_quantum_key_is_not_first(&[PostQuantum, Classic]));
+        assert!(!post_quantum_key_is_not_first(&[
+            Other,
+            PostQuantum,
+            Classic
+        ]));
+        assert!(!post_quantum_key_is_not_first(&[Classic, Other]));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn explains_lower_case_identity_without_leaking_it() {
+        #[expect(deprecated)]
+        let classic = age::x25519::Identity::generate();
+        let lower_case = classic.to_string().expose_secret().to_lowercase();
+        let path = write_identity_file("lower_case", &format!("{lower_case}\n"));
+
+        let result: Result<ParsedIdentity, _> =
+            RawIdentity(path.to_string_lossy().to_string()).try_into();
+        let error = format!("{:?}", result.err().unwrap());
+        assert!(error.contains("non-identity data on line 1"), "{error}");
+        assert!(error.contains("upper case"), "{error}");
+        assert!(
+            !error.contains(&lower_case[15..]),
+            "the error leaks the key"
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
