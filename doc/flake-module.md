@@ -70,6 +70,10 @@ Supports age native secrets (recommend protected with passphrase), this could be
 
 This is *the identity* that could decrypt all of your secret, take care of it.
 
+An identity file can contain more than one key. Vaultix tries each key in file order to decrypt a secret. [edit](/vaultix/nix-apps.html#edit) encrypts to only one key: the first `AGE-SECRET-KEY-` line, or a plugin key if the file has no such line.
+
+To move to a post-quantum (PQ) key, put the new `AGE-SECRET-KEY-PQ-1...` line above the old key. For all steps, see [Migrate to Post-Quantum Keys](./pq-migration.md).
+
 > Every `path` type variable in your nix configuration will load file to nix store, eventually shows as string of absolute path to nix store.
 
 example:
@@ -92,6 +96,11 @@ Since it inherited great compatibility of `age`, you could use [yubikey](https:/
 + type: `list of string`
 
 Age recipients that used as backup keys. Any of them can decrypt all secrets, just like the identity, making them equally critical as [identity](#identity).
+
+> [!WARNING]
+> `edit` encrypts each source `.age` file to the public key derived from `identity`
+> and every key in `extraRecipients`. Use either all post-quantum (PQ) or all
+> non-PQ recipients for that file. A mixed set causes `edit` to fail when saving.
 
 This option only takes effect after you finish [editing](/vaultix/nix-apps.html#edit) the secret file.
 In other words, changes to this value will not dynamically propagate to existing secrets.

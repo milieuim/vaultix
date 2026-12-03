@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use age::secrecy::{ExposeSecret, SecretString};
 use age::Callbacks;
+use age::secrecy::{ExposeSecret, SecretString};
 use pinentry::{ConfirmationDialog, PassphraseInput};
 use rpassword::prompt_password;
 use std::io;

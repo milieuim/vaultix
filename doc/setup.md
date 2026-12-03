@@ -35,7 +35,13 @@ You could also find the minimal complete nixos configuration on [CI VM test](htt
                   services.userborn.enable = true; # or systemd.sysuser, required
 
                   vaultix = {
-                    settings.hostPubkey = "ssh-ed25519 AAAAC...";
+                    settings.hostPubkey = "age1pq1...";
+                    settings.hostKeys = [
+                      {
+                        path = "/path/to/age_host_key";
+                        type = "age";
+                      }
+                    ];
                     secrets.test-secret-1 = {
                       file = ./secrets/there-is-a-secret.age;
                     };

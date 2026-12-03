@@ -87,8 +87,17 @@ impl SecBuf<AgeEnc> {
         ident: &dyn Identity,
         recips: impl Iterator<Item = &'a (dyn Recipient + Send)>,
     ) -> Result<SecBuf<HostEnc>> {
-        self.decrypt(ident).and_then(|d| d.encrypt(recips))
+        self.decrypt(ident)
+            .and_then(|d| d.encrypt(recips))
+            .map(|encrypted| encrypted.ciphertext)
     }
+}
+
+#[derive(Debug)]
+pub struct Encrypted {
+    pub ciphertext: SecBuf<HostEnc>,
+    /// Every recipient set the `postquantum` label.
+    pub post_quantum: bool,
 }
 
 use eyre::eyre;
@@ -104,10 +113,16 @@ impl SecBuf<Plain> {
     pub fn encrypt<'a>(
         self,
         recips: impl Iterator<Item = &'a (dyn Recipient + Send)>,
-    ) -> Result<SecBuf<HostEnc>> {
-        let recips = recips.map(|r| r as &dyn Recipient);
+    ) -> Result<Encrypted> {
+        let classic = std::cell::Cell::new(false);
+        let recips: Vec<_> = recips
+            .map(|recipient| super::pqc::LabelCheck {
+                recipient,
+                classic: &classic,
+            })
+            .collect();
         let encryptor =
-            age::Encryptor::with_recipients(recips).map_err(|_| eyre!("create encryptor err"))?;
+            age::Encryptor::with_recipients(recips.iter().map(|r| r as &dyn Recipient))?;
 
         let buf = self.buf_ref();
         let mut enc_content = vec![];
@@ -117,7 +132,10 @@ impl SecBuf<Plain> {
         use std::io::Write;
         writer.write_all(buf)?;
         writer.finish()?;
-        Ok(SecBuf::new(enc_content))
+        Ok(Encrypted {
+            ciphertext: SecBuf::new(enc_content),
+            post_quantum: !classic.get(),
+        })
     }
 
     pub fn deploy_to_fs(
@@ -208,10 +226,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_renc() {
+    fn test_renc_with_x25519() {
+        #[expect(deprecated)]
         let key = age::x25519::Identity::generate();
         let pubkey = key.to_public();
 
+        let recipient_str = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
+        #[expect(deprecated)]
+        let recipient = age::x25519::Recipient::from_str(recipient_str).unwrap();
+
+        test_renc_impl(key, pubkey, recipient);
+    }
+
+    #[test]
+    fn test_renc_with_pq() {
+        let key = age::pq::Identity::generate();
+        let pubkey = key.to_public();
+
+        let recipient_str = &age::pq::Identity::generate().to_public().to_string();
+        let recipient = age::pq::Recipient::from_str(recipient_str).unwrap();
+
+        test_renc_impl(key, pubkey, recipient);
+    }
+
+    fn test_renc_impl<I, R>(key: I, pubkey: R, recipient: R)
+    where
+        I: Identity,
+        R: Recipient + Send,
+    {
         let plaintext = b"Hello world!";
 
         // Encrypt the plaintext to a ciphertext...
@@ -228,23 +270,21 @@ mod tests {
         };
 
         // 0x01
-        let new_recip_str = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
         let buf = SecBuf::<AgeEnc>::new(encrypted);
-        let r =
-            &age::x25519::Recipient::from_str(new_recip_str).unwrap() as &(dyn Recipient + Send);
-
         let boxed_key: Box<dyn Identity> = Box::new(key);
-
-        let _ = buf.renc(boxed_key.as_ref(), iter::once(r)).unwrap();
+        let recipient = &recipient as &(dyn Recipient + Send);
+        let _ = buf.renc(boxed_key.as_ref(), iter::once(recipient)).unwrap();
     }
 
     #[test]
     fn decrypt_rejects_truncated_payload() {
+        #[expect(deprecated)]
         let key = age::x25519::Identity::generate();
         let recipient = key.to_public();
         let mut encrypted = SecBuf::<Plain>::new(b"test secret".to_vec())
             .encrypt(iter::once(&recipient as &(dyn Recipient + Send)))
             .unwrap()
+            .ciphertext
             .inner();
         encrypted.pop();
 
@@ -255,8 +295,27 @@ mod tests {
         let mut plaintext = Vec::new();
         assert!(reader.read_to_end(&mut plaintext).is_err());
 
-        assert!(SecBuf::<AgeEnc>::new(encrypted.clone()).decrypt(&key).is_err());
+        assert!(
+            SecBuf::<AgeEnc>::new(encrypted.clone())
+                .decrypt(&key)
+                .is_err()
+        );
         assert!(SecBuf::<HostEnc>::new(encrypted).decrypt(&key).is_err());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn encrypt_reports_post_quantum_recipients() {
+        let encrypt = |recipient: &(dyn Recipient + Send)| {
+            SecBuf::<Plain>::new(b"test secret".to_vec())
+                .encrypt(iter::once(recipient))
+                .unwrap()
+                .post_quantum
+        };
+        #[expect(deprecated)]
+        let classic = age::x25519::Identity::generate().to_public();
+        assert!(!encrypt(&classic));
+        assert!(encrypt(&age::pq::Identity::generate().to_public()));
     }
 
     #[test]

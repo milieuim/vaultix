@@ -17,6 +17,8 @@ nix run .#vaultix.app.x86_64-linux.renc
 
 This will decrypt and open file with `$EDITOR`. Will encrypt it after editing finished.
 
+If you do not change the content, `edit` does not write the file. There is one exception: if an older key in the identity file decrypted the file, `edit` writes it again for the current keys. See [Migrate to Post-Quantum Keys](./pq-migration.md).
+
 ```bash
 nix run .#vaultix.app.x86_64-linux.edit -- ./secrets/some.age
 ```
