@@ -57,29 +57,57 @@ This could be either literal string or path, the previous one is more recommende
 
 ### hostKeys
 
-+ type: `{ path: str, type: str }`
++ type: `list of ({ path: str, type: str } or str or path)`
 + default: `config.services.openssh.hostKeys`
 
-This **shouldn't** be manually modify unless you exactly know what you're doing.
+Host private keys (identities) that Vaultix uses to decrypt secrets during activation.
 
-It's identical with `services.openssh.hostKeys`.
+By default, Vaultix uses the SSH host keys from `services.openssh.hostKeys`. This is sufficient when [hostPubkey](#hostpubkey) is an `ssh-ed25519` or `ssh-rsa` key. Set this option when `hostPubkey` is an age public key.
 
-Host private ssh key (identity) path that used for decrypting secrets while deploying or activating.
+Each item has these attributes:
 
-format:
++ `path`: absolute path to the private key on the host.
++ `type`: `"ed25519"`, `"rsa"` or `"age"`. The default is `"age"`.
+
+Vaultix ignores other attributes, such as `bits` in `services.openssh.hostKeys`. A string or path item is a shorthand for `{ path = item; type = "age"; }`.
+
+example:
 
 ```nix
-[
+hostKeys = [
   {
-    path = "/path/to/ssh_host_ed25519_key";
+    path = "/etc/ssh/ssh_host_ed25519_key";
     type = "ed25519";
   }
   {
-    path = "/path/to/age_host_key"
+    path = "/var/lib/vaultix/age_host_key";
     type = "age";
   }
-]
+];
+# or, for an age host key only
+hostKeys = [ "/var/lib/vaultix/age_host_key" ];
 ```
+
+> [!NOTE]
+> Setting this option replaces the default list. It does not merge with `services.openssh.hostKeys`, and it does not change the host keys that sshd uses. To keep the SSH host keys, append the age host key to them:
+>
+> ```nix
+> hostKeys = config.services.openssh.hostKeys ++ [ "/var/lib/vaultix/age_host_key" ];
+> ```
+
+During activation, Vaultix selects the keys by the type of `hostPubkey`:
+
++ `ssh-ed25519`: items with `type = "ed25519"`.
++ `ssh-rsa`: items with `type = "rsa"`.
++ an age public key, including post-quantum, X25519 and plugin recipients: items with `type = "age"`.
+
+Vaultix ignores the other items. If Vaultix cannot read or parse a selected key, it logs an error and skips that key. If no selected key is usable, activation fails and the error lists the configured types. If more than one key is usable, Vaultix tries them in list order on the first secret, then uses the key that worked for the remaining secrets.
+
+Vaultix reads these keys only during activation. A build does not check them.
+
+Keep the private key on the host and write `path` as a string. If you write a Nix path to a key in your configuration repository, Nix copies the key into the Nix store, which is **globally readable**.
+
+For an age plugin identity, such as `age-plugin-tpm`, add the plugin package to `vaultix.extraPackages`.
 
 ### hostIdentifier (read only)
 
