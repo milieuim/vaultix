@@ -33,6 +33,16 @@ impl TryInto<Box<dyn Recipient + Send>> for RecipString {
     fn try_into(self) -> Result<Box<dyn Recipient + Send>, Self::Error> {
         use std::str::FromStr;
         let recip_str = self.0.trim();
+        // Bech32 allows all upper case, but age 0.13 parses native recipients only in lower case.
+        let lower_case;
+        let recip_str = if recip_str.starts_with("AGE1")
+            && !recip_str.bytes().any(|byte| byte.is_ascii_lowercase())
+        {
+            lower_case = recip_str.to_ascii_lowercase();
+            lower_case.as_str()
+        } else {
+            recip_str
+        };
         trace!("parsing recipient(s): {recip_str}");
         ssh_host_key_type(recip_str)?;
         macro_rules! try_recipients {
@@ -92,7 +102,33 @@ fn build_plugin_recip(
 #[cfg(test)]
 mod tests {
     use super::{RecipString, ssh_host_key_type};
-    use age::{Recipient, pq};
+    use crate::util::secbuf::{Decryptable, Plain, SecBuf};
+    use age::{Recipient, pq, x25519};
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn parses_upper_case_native_recipients() {
+        #[expect(deprecated)]
+        let classic = x25519::Identity::generate();
+        let post_quantum = pq::Identity::generate();
+        let keys: [(String, &dyn age::Identity); 2] = [
+            (classic.to_public().to_string(), &classic),
+            (post_quantum.to_public().to_string(), &post_quantum),
+        ];
+        for (public_key, identity) in keys {
+            let recipient: Box<dyn Recipient + Send> =
+                RecipString::from(format!("{}\n", public_key.to_uppercase()))
+                    .try_into()
+                    .expect("parse an upper-case age recipient");
+            let ciphertext = SecBuf::<Plain>::new(b"test secret".to_vec())
+                .encrypt(std::iter::once(recipient.as_ref()))
+                .unwrap();
+            assert_eq!(
+                ciphertext.decrypt(identity).unwrap().inner(),
+                b"test secret"
+            );
+        }
+    }
 
     #[test]
     fn parses_pq_public_key_with_trailing_line_ending() {
