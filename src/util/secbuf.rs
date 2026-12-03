@@ -87,8 +87,17 @@ impl SecBuf<AgeEnc> {
         ident: &dyn Identity,
         recips: impl Iterator<Item = &'a (dyn Recipient + Send)>,
     ) -> Result<SecBuf<HostEnc>> {
-        self.decrypt(ident).and_then(|d| d.encrypt(recips))
+        self.decrypt(ident)
+            .and_then(|d| d.encrypt(recips))
+            .map(|encrypted| encrypted.ciphertext)
     }
+}
+
+#[derive(Debug)]
+pub struct Encrypted {
+    pub ciphertext: SecBuf<HostEnc>,
+    /// Every recipient set the `postquantum` label.
+    pub post_quantum: bool,
 }
 
 use eyre::eyre;
@@ -104,9 +113,16 @@ impl SecBuf<Plain> {
     pub fn encrypt<'a>(
         self,
         recips: impl Iterator<Item = &'a (dyn Recipient + Send)>,
-    ) -> Result<SecBuf<HostEnc>> {
-        let recips = recips.map(|r| r as &dyn Recipient);
-        let encryptor = age::Encryptor::with_recipients(recips)?;
+    ) -> Result<Encrypted> {
+        let classic = std::cell::Cell::new(false);
+        let recips: Vec<_> = recips
+            .map(|recipient| super::pqc::LabelCheck {
+                recipient,
+                classic: &classic,
+            })
+            .collect();
+        let encryptor =
+            age::Encryptor::with_recipients(recips.iter().map(|r| r as &dyn Recipient))?;
 
         let buf = self.buf_ref();
         let mut enc_content = vec![];
@@ -116,7 +132,10 @@ impl SecBuf<Plain> {
         use std::io::Write;
         writer.write_all(buf)?;
         writer.finish()?;
-        Ok(SecBuf::new(enc_content))
+        Ok(Encrypted {
+            ciphertext: SecBuf::new(enc_content),
+            post_quantum: !classic.get(),
+        })
     }
 
     pub fn deploy_to_fs(
@@ -265,6 +284,7 @@ mod tests {
         let mut encrypted = SecBuf::<Plain>::new(b"test secret".to_vec())
             .encrypt(iter::once(&recipient as &(dyn Recipient + Send)))
             .unwrap()
+            .ciphertext
             .inner();
         encrypted.pop();
 
@@ -281,6 +301,21 @@ mod tests {
                 .is_err()
         );
         assert!(SecBuf::<HostEnc>::new(encrypted).decrypt(&key).is_err());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn encrypt_reports_post_quantum_recipients() {
+        let encrypt = |recipient: &(dyn Recipient + Send)| {
+            SecBuf::<Plain>::new(b"test secret".to_vec())
+                .encrypt(iter::once(recipient))
+                .unwrap()
+                .post_quantum
+        };
+        #[expect(deprecated)]
+        let classic = age::x25519::Identity::generate().to_public();
+        assert!(!encrypt(&classic));
+        assert!(encrypt(&age::pq::Identity::generate().to_public()));
     }
 
     #[test]
