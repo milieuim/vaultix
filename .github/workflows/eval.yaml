@@ -34,3 +34,6 @@ jobs:
 
       - name: Test path-typed identity store context
         run: nix build .#checks.x86_64-linux.identity-path-store-context
+
+      - name: Test host closure
+        run: nix build .#checks.x86_64-linux.host-closure-without-flake
