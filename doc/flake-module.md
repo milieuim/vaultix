@@ -62,22 +62,22 @@ Supports age native secrets (recommend protected with passphrase), this could be
 
 + **string (Recommend)**, of **absolute path** to your local age identity. Thus it can avoid loading identity to nix store.
 
-+ **path**, relative to your age identity in your configuration repository. Note that writing path directly will copy your private key into nix store, with **Global READABLE**.
++ **path**, relative to your age identity in your configuration repository. Note that this will copy your identity file into nix store, with **Global READABLE**.
 
 > [!CAUTION]  
-> Writing **path** directly (without `"`) will copy your private key into local nix store, with **Global READABLE**. Set path is safe **only** while your private key cannot be directly accessed, such as storing in yubikey or complex passphrase protected.
+> Do not put a plaintext private key in your flake directory. Nix can copy the flake source, including this file, to the **globally readable** Nix store of your machine and of every host you deploy. Only use a file in the flake, such as `./identity.txt` or `self + "/identity.txt"`, if the key is on a hardware token such as a YubiKey, or is protected with a strong passphrase. Otherwise, use a quoted absolute path such as `"/home/me/key"`.
 
 
 This is *the identity* that could decrypt all of your secret, take care of it.
 
 > Every `path` type variable in your nix configuration will load file to nix store, eventually shows as string of absolute path to nix store.
+> The exception is an `identity` outside your flake: Vaultix does not copy it, and reads it when you run `edit` or `renc`.
 
 example:
 
 ```
-"/path/to/age-yubikey-identity-7d5d5540.txt.pub" # note that is string,
-                                                   # or your eval will be impure.
-./age-yubikey-identity-7d5d5540.txt.pub
+"/path/to/age-yubikey-identity-7d5d5540.txt.pub" # outside your flake, not copied to the nix store
+./age-yubikey-identity-7d5d5540.txt.pub          # in your flake, copied to the nix store
 "/path/to/age-private-key"
 ```
 
