@@ -43,7 +43,20 @@ in
               type =
                 with types;
                 let
-                  identityPathType = coercedTo path (p: "${p}") str;
+                  # Copy a path in the flake source to the store, so that the edit/renc wrappers
+                  # depend on it. Keep any other path as a string: it can be a private key, and
+                  # the store is world-readable.
+                  identityPathType = coercedTo path (
+                    p:
+                    if builtins.isPath p && lib.path.hasStorePathPrefix p then
+                      builtins.path {
+                        path = p;
+                        # The file name can contain characters that a store path cannot.
+                        name = "vaultix-identity";
+                      }
+                    else
+                      toString p
+                  ) str;
                 in
                 nullOr identityPathType;
               default = null;
