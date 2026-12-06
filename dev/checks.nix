@@ -68,15 +68,34 @@
           }
         );
 
-        # A path-valued `flake.vaultix.identity` must be copied into the Nix
-        # store, otherwise the generated edit/renc wrappers point at a store
-        # path that is never realised. `coercedTo path toString str` dropped
-        # the store context; string interpolation keeps it.
+        # A path-valued `flake.vaultix.identity` in the flake source must be a
+        # dependency of the generated edit/renc wrappers, because Nix does not
+        # always copy the flake source to the store. The build sandbox contains
+        # only dependencies, so the build fails if the identity is not one.
         identity-path-store-context =
-          if builtins.getContext self.vaultix.identity == { } then
-            throw "flake.vaultix.identity is a path but was not copied into the Nix store"
-          else
-            pkgs.runCommand "vaultix-identity-path-store-context" { } "touch $out";
+          let
+            # A path outside the store can be a private key, so it must not be copied.
+            outside = /nonexistent/vaultix-identity;
+            outsideIdentity =
+              (inputs.flake-parts.lib.mkFlake { inherit inputs; } {
+                systems = [ ];
+                imports = [ self.flakeModules.default ];
+                flake.vaultix.identity = outside;
+              }).vaultix.identity;
+          in
+          assert outsideIdentity == toString outside;
+          assert !builtins.hasContext outsideIdentity;
+          pkgs.runCommand "vaultix-identity-path-store-context"
+            {
+              inherit (self.vaultix) identity;
+            }
+            ''
+              if [ ! -r "$identity" ]; then
+                echo "flake.vaultix.identity is not a build dependency: $identity" >&2
+                exit 1
+              fi
+              touch "$out"
+            '';
 
         identity-edit-integration =
           pkgs.runCommand "vaultix-identity-edit-integration"
