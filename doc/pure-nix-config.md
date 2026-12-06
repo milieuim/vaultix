@@ -25,8 +25,6 @@ vaultix = inputs.vaultix.configure {
 
 > [!CAUTION]
 > Do not put a plaintext private key in your flake directory. Nix can copy the flake source, including this file, to the **globally readable** Nix store of your machine and of every host you deploy. Only use a file in the flake, such as `./identity.txt` or `self + "/identity.txt"`, if the key is on a hardware token such as a YubiKey, or is protected with a strong passphrase. Otherwise, use a quoted absolute path such as `"/home/me/key"`.
->
-> Always quote an absolute path here. Unlike the flakeModule, this method copies an unquoted path such as `/home/me/key` to the Nix store if you evaluate with `--impure`.
 
 ---
 
