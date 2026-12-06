@@ -68,6 +68,16 @@
           }
         );
 
+        # A path-valued `flake.vaultix.identity` must be copied into the Nix
+        # store, otherwise the generated edit/renc wrappers point at a store
+        # path that is never realised. `coercedTo path toString str` dropped
+        # the store context; string interpolation keeps it.
+        identity-path-store-context =
+          if builtins.getContext self.vaultix.identity == { } then
+            throw "flake.vaultix.identity is a path but was not copied into the Nix store"
+          else
+            pkgs.runCommand "vaultix-identity-path-store-context" { } "touch $out";
+
         identity-edit-integration =
           pkgs.runCommand "vaultix-identity-edit-integration"
             {
