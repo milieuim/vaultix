@@ -241,18 +241,15 @@ in
 
   config =
     let
-      mkProfile =
-        partial:
-        pkgs.writeTextFile {
-          name = "secret-meta-${config.networking.hostName}";
-          text = builtins.toJSON partial;
-        };
-
-      profile = mkProfile cfg;
+      profile = pkgs.writeTextFile {
+        name = "secret-meta-${config.networking.hostName}";
+        # `settings.flake` would pull the whole flake source into the system closure.
+        text = builtins.toJSON (cfg // { settings = removeAttrs cfg.settings [ "flake" ]; });
+      };
 
       checkRencSecsReport = pkgs.runCommandLocal "secret-check-report" {
         nativeBuildInputs = cfg.extraPackages;
-      } "${lib.getExe cfg.package} -p ${mkProfile cfg} check > $out";
+      } "${lib.getExe cfg.package} -p ${profile} check > $out";
     in
     mkIf sysusers (
       let

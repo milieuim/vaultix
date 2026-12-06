@@ -164,6 +164,36 @@
 
               touch "$out"
             '';
+      }
+      # `tester` is x86_64 only.
+      // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        # Hosts must not receive the flake source.
+        host-closure-without-flake =
+          let
+            inherit (self.nixosConfigurations.tester.config.systemd) units;
+            closure = pkgs.closureInfo {
+              rootPaths = [
+                units."vaultix-activate.service".unit
+                units."vaultix-activate-before-user.service".unit
+              ];
+            };
+          in
+          pkgs.runCommand "vaultix-host-closure-without-flake"
+            {
+              # Without context, to not copy the source.
+              flakeSource = builtins.unsafeDiscardStringContext self.outPath;
+            }
+            ''
+              if ! grep -q -e '-secret-meta-tester$' ${closure}/store-paths; then
+                echo "the closure does not contain the profile of the test host" >&2
+                exit 1
+              fi
+              if grep -Fx "$flakeSource" ${closure}/store-paths; then
+                echo "the vaultix services depend on the flake source" >&2
+                exit 1
+              fi
+              touch "$out"
+            '';
       };
     };
 }
