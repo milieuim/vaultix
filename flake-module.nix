@@ -43,7 +43,7 @@ in
               type =
                 with types;
                 let
-                  identityPathType = coercedTo path toString str;
+                  identityPathType = coercedTo path (p: "${p}") str;
                 in
                 nullOr identityPathType;
               default = null;

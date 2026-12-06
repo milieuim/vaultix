@@ -31,3 +31,6 @@ jobs:
 
       - name: Test identity editing
         run: nix build .#checks.x86_64-linux.identity-edit-integration
+
+      - name: Test path-typed identity store context
+        run: nix build .#checks.x86_64-linux.identity-path-store-context
