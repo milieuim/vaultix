@@ -8,6 +8,7 @@
     {
       pkgs,
       self',
+      system,
       ...
     }:
     let
@@ -82,16 +83,32 @@
                 imports = [ self.flakeModules.default ];
                 flake.vaultix.identity = outside;
               }).vaultix.identity;
+
+            # The same for users without flake-parts.
+            configureEdit =
+              identity:
+              (self.configure {
+                inherit identity;
+                nodes = { };
+                systems = [ system ];
+              }).app.${system}.edit;
           in
           assert outsideIdentity == toString outside;
           assert !builtins.hasContext outsideIdentity;
+          assert pkgs.lib.hasInfix "--identity ${toString outside} " (configureEdit outside).text;
           pkgs.runCommand "vaultix-identity-path-store-context"
             {
               inherit (self.vaultix) identity;
+              configureEdit = configureEdit ./test_key/key.age;
             }
             ''
               if [ ! -r "$identity" ]; then
                 echo "flake.vaultix.identity is not a build dependency: $identity" >&2
+                exit 1
+              fi
+              identity=$(sed -n 's/.*--identity \([^ ]*\).*/\1/p' "$configureEdit/bin/edit-secret")
+              if [ ! -r "$identity" ]; then
+                echo "the identity of vaultix.configure is not a build dependency: $identity" >&2
                 exit 1
               fi
               touch "$out"

@@ -41,7 +41,6 @@
             import ./apps/${app}.nix {
               inherit
                 nodes
-                identity
                 extraRecipients
                 extraPackages
                 pinentryPackage
@@ -51,6 +50,7 @@
               inherit (withSystem system ({ pkgs, ... }: pkgs))
                 pkgs
                 ;
+              identity = lib.mapNullable (import ./identity.nix lib) identity;
               package = self.packages.${system}.default;
             }
           )
