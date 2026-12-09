@@ -109,6 +109,16 @@ The commands in this section are examples, not a script. Read the comments, chan
    unset new_key old_key
    ```
 
+   For an SSH key, use a new identity file, because an identity file cannot contain an age key and an SSH key together:
+
+   ```bash
+   # Generate the PQ key in a new file that only you can read.
+   # To protect it with a passphrase: age-keygen -pq | age -p -o identity-new.age
+   age-keygen -pq -o identity-new.txt
+   ```
+
+   Set `vaultix.identity` to the path of the new file. Keep the SSH key, because step 3 needs it.
+
    If your identity is a plugin key, such as a YubiKey, check whether the plugin can make PQ keys. Vaultix has not been tested with PQ plugin keys.
 
 2. Replace each key in `extraRecipients` with a PQ public key. Each backup holder runs `age-keygen -pq -o backup.key` and sends you the output of `age-keygen -y backup.key`.
@@ -127,6 +137,26 @@ The commands in this section are examples, not a script. Read the comments, chan
    VISUAL=true nix run .#vaultix.app.x86_64-linux.edit -- ./secrets/example.age
    ```
 
+   If your old key is an SSH key, `edit` cannot decrypt the file with the new identity. Use age instead:
+
+   ```bash
+   # Save your new public key.
+   # For a passphrase-protected file: age -d identity-new.age | age-keygen -y > recipients.txt
+   age-keygen -y identity-new.txt > recipients.txt
+
+   # Add each key in extraRecipients. Skip this if the list is empty.
+   echo 'age1pq1...' >> recipients.txt
+
+   # Decrypt with the SSH key, and encrypt to the new keys. The plaintext stays off the disk.
+   age -d -i ~/.ssh/id_ed25519 ./secrets/example.age | age -R recipients.txt -o example-new.age
+
+   # Show the size of the secret in bytes. If it is 0, the decryption failed: do not continue.
+   age -d -i identity-new.txt example-new.age | wc -c
+
+   # If the size is correct, replace the old file.
+   mv example-new.age ./secrets/example.age
+   ```
+
 4. Make sure that every source file uses PQ encryption:
 
    ```bash
@@ -134,7 +164,32 @@ The commands in this section are examples, not a script. Read the comments, chan
    age-inspect ./secrets/example.age
    ```
 
-5. Remove the old key from your identity file. Anyone who has the old key can read the old ciphertexts in your Git history. Keep it as safe as before, or destroy it.
+5. Remove the old key from your identity file. In a file without a passphrase, delete the `AGE-SECRET-KEY-1` line. If your old key is an SSH key, it is not in the new file, so there is nothing to remove.
+
+   For a passphrase-protected identity file:
+
+   ```bash
+   # Decrypt the keys into a shell variable. This asks for the passphrase.
+   keys=$(age -d identity.age)
+
+   # Keep only the PQ key, and encrypt it. This asks for a new passphrase.
+   printf '%s\n' "$keys" | grep '^AGE-SECRET-KEY-PQ-1' | age -p -o identity-new.age
+
+   # Make the new file readable only by you.
+   chmod 600 identity-new.age
+
+   # Show only the type of each key. Only the PQ key must remain:
+   #   AGE-SECRET-KEY-PQ-1
+   age -d identity-new.age | grep -oE '^AGE-SECRET-KEY-(PQ-)?1'
+
+   # If the output is correct, replace the identity file.
+   mv identity-new.age identity.age
+
+   # Remove the plaintext keys from the shell.
+   unset keys
+   ```
+
+   Anyone who has the old key can read the old ciphertexts in your Git history. Keep it as safe as before, or destroy it.
 
 6. Re-encrypt the host caches, add the changes to Git, and deploy:
 
