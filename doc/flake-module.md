@@ -72,7 +72,7 @@ This is *the identity* that could decrypt all of your secret, take care of it.
 
 An identity file can contain more than one key. Vaultix tries each key in file order to decrypt a secret. [edit](/vaultix/nix-apps.html#edit) encrypts to only one key: the first `AGE-SECRET-KEY-` line, or a plugin key if the file has no such line.
 
-To move to a post-quantum (PQ) key, put the new `AGE-SECRET-KEY-PQ-1...` line above the old key. For all steps, see [Migrate to Post-Quantum Keys](./pq-migration.md).
+To move to a post-quantum (PQ) key, put the new `AGE-SECRET-KEY-PQ-1...` line above the old key. For a YubiKey, use a new identity file for a PQ identity from age-plugin-yubikey 0.6.0 or later. For all steps, see [Migrate to Post-Quantum Keys](./pq-migration.md).
 
 > Every `path` type variable in your nix configuration will load file to nix store, eventually shows as string of absolute path to nix store.
 
