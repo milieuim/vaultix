@@ -20,6 +20,7 @@ Migrate the hosts one at a time, before or after the administrator key. Change t
 
 + Update Vaultix to a version that supports PQ keys.
 + Get a key generator that supports PQ keys: age 1.3 or later, or rage 0.13 or later. The commands below use age from nixpkgs. Run them in `nix shell nixpkgs#age`.
++ For a YubiKey, get [age-plugin-yubikey](https://github.com/str4d/age-plugin-yubikey) 0.6.0 or later. Earlier versions cannot make PQ identities.
 + Make a backup copy of your identity file.
 
 ## Migrate a host
@@ -119,7 +120,26 @@ The commands in this section are examples, not a script. Read the comments, chan
 
    Set `vaultix.identity` to the path of the new file. Keep the SSH key, because step 3 needs it.
 
-   If your identity is a plugin key, such as a YubiKey, check whether the plugin can make PQ keys. Vaultix has not been tested with PQ plugin keys.
+   For a YubiKey, generate a PQ identity in a free slot, and use a new identity file for it. Keep the old identity in its slot until step 5:
+
+   ```bash
+   # Show which PIV slots are in use. ykman is in nixpkgs#yubikey-manager.
+   # The plugin uses the retired slots 82 to 95, and numbers them 1 to 20: slot 84 is 3.
+   ykman piv info
+
+   # Generate a hybrid PQ identity in a free slot, here 3. The plugin refuses a slot that is in use.
+   # The identity file contains no private key. It tells age which YubiKey and slot to use.
+   # The PIN policy also protects a part of the PQ key, so use "once" or "always", not "never".
+   # With a cached touch, one touch is valid for 15 seconds of decryption.
+   age-plugin-yubikey --generate --slot 3 --type tagpq --pin-policy once --touch-policy cached > yubikey-pq-identity.txt
+
+   # Show the new recipient. It must start with age1tagpq1.
+   age-plugin-yubikey --list --slot 3
+   ```
+
+   Set `vaultix.identity` to the path of the new identity file. `edit` and `renc` must find age-plugin-yubikey 0.6.0 or later in your `PATH` or in [extraPackages](./flake-module.md#extrapackages). Keep the old identity file, because step 3 needs it.
+
+   For other plugin keys, check whether the plugin can make PQ keys. Vaultix has been tested only with the PQ identities of age-plugin-yubikey.
 
 2. Replace each key in `extraRecipients` with a PQ public key. Each backup holder runs `age-keygen -pq -o backup.key` and sends you the output of `age-keygen -y backup.key`.
 
@@ -137,17 +157,19 @@ The commands in this section are examples, not a script. Read the comments, chan
    VISUAL=true nix run .#vaultix.app.x86_64-linux.edit -- ./secrets/example.age
    ```
 
-   If your old key is an SSH key, use age from Bash to decrypt with the old key and encrypt to the new recipients:
+   If your old key is an SSH key or a YubiKey identity, use age from Bash to decrypt with the old key and encrypt to the new recipients:
 
    ```bash
    # Save your new public key.
    # For a passphrase-protected file: age -d identity-new.age | age-keygen -y > recipients.txt
+   # For a YubiKey: age-plugin-yubikey --list --slot 3 > recipients.txt
    age-keygen -y identity-new.txt > recipients.txt
 
    # Add each key in extraRecipients. Skip this if the list is empty.
    echo 'age1pq1...' >> recipients.txt
 
    # Decrypt with the SSH key, and encrypt to the new keys. The plaintext stays off the disk.
+   # For a YubiKey, use the old identity file instead of ~/.ssh/id_ed25519.
    age -d -i ~/.ssh/id_ed25519 ./secrets/example.age | age -R recipients.txt -o example-new.age
 
    # Run this immediately after the pipeline to check both age exit codes.
@@ -158,6 +180,7 @@ The commands in this section are examples, not a script. Read the comments, chan
 
    ```bash
    # Discard the plaintext. Use identity-new.age if you protected the key with a passphrase.
+   # For a YubiKey, use yubikey-pq-identity.txt.
    age -d -i identity-new.txt example-new.age > /dev/null
    ```
 
@@ -174,7 +197,7 @@ The commands in this section are examples, not a script. Read the comments, chan
    age-inspect ./secrets/example.age
    ```
 
-5. Remove the old key from your identity file. In a file without a passphrase, delete the `AGE-SECRET-KEY-1` line. If your old key is an SSH key, it is not in the new file, so there is nothing to remove.
+5. Remove the old key from your identity file. In a file without a passphrase, delete the `AGE-SECRET-KEY-1` line. If your old key is an SSH key or a YubiKey identity, it is not in the new file, so there is nothing to remove.
 
    For a passphrase-protected identity file:
 
@@ -226,4 +249,5 @@ export AGE_PQC_WARNINGS=SILENCE_I_KNOW_ITS_NOT_SAFE
 ## Limitations
 
 + OpenSSH PQ host keys, such as `ssh-mldsa44-ed25519`, cannot encrypt files, because they are signature keys. Use an age PQ key for Vaultix, and keep the OpenSSH key for the SSH server.
++ YubiKeys cannot do ML-KEM operations yet. For a hybrid identity, age-plugin-yubikey keeps the P-256 private key on the YubiKey, but stores the ML-KEM private key in a PIV data object, and your computer reads it to decrypt. With the PIN policy `once` or `always`, this key is encrypted with a key that the YubiKey gives only after you enter the PIN. With `never`, it is not encrypted. Touch does not protect it. Someone who reads this key, for example on a computer that the YubiKey was connected to, then needs to break only P-256. For more information, see [hybrid key storage](https://github.com/str4d/age-plugin-yubikey/blob/v0.6.0/README.md#hybrid-key-storage).
 + `edit` writes an unchanged file only if an older key in the identity file decrypted it. If you change only `extraRecipients`, change the content of each file to encrypt it again.
