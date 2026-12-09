@@ -58,29 +58,55 @@ The private key must be on the host before the new configuration activates. If i
 
 ## Migrate the administrator and backup keys
 
+The commands in this section are examples, not a script. Read the comments, change the file names, paths, and `x86_64-linux` for your setup, and run the commands one at a time.
+
 1. Generate a PQ administrator key, and put it **above** the old key in your identity file. Vaultix decrypts with every key in the file, and [edit](./nix-apps.md#edit) encrypts to the first `AGE-SECRET-KEY-` line. Keep the old key in the file until step 5.
 
-   In the commands below, replace `identity.txt` or `identity.age` with the file that `vaultix.identity` points to. The commands run in a subshell, so that `umask 077` makes the new file readable only by you without changing your shell.
+   In these examples, `identity.txt` or `identity.age` is the file that `vaultix.identity` points to.
 
    For an identity file without a passphrase:
 
    ```bash
-   (
-     umask 077
-     { age-keygen -pq; cat identity.txt; } > identity-new.txt
-   )
+   # Generate the PQ key in a new file that only you can read.
+   age-keygen -pq -o identity-new.txt
+
+   # Add the old key below the PQ key.
+   cat identity.txt >> identity-new.txt
+
+   # Show only the type of each key. The PQ key must come first, then the old key:
+   #   AGE-SECRET-KEY-PQ-1
+   #   AGE-SECRET-KEY-1
+   grep -oE '^AGE-SECRET-KEY-(PQ-)?1' identity-new.txt
+
+   # If the order is correct, replace the old identity file.
    mv identity-new.txt identity.txt
    ```
 
-   For a passphrase-protected identity file, the commands keep the plaintext keys in memory. `age -d` asks for the old passphrase, and `age -p` asks for a new one:
+   For a passphrase-protected identity file:
 
    ```bash
-   (
-     umask 077
-     identity=$(age-keygen -pq; age -d identity.age)
-     printf '%s\n' "$identity" | age -p -o identity-new.age
-   )
+   # Generate the PQ key. A shell variable keeps it off the disk.
+   new_key=$(age-keygen -pq)
+
+   # Decrypt the old key. This asks for the old passphrase.
+   old_key=$(age -d identity.age)
+
+   # Encrypt both keys, with the PQ key first. This asks for a new passphrase.
+   printf '%s\n' "$new_key" "$old_key" | age -p -o identity-new.age
+
+   # Make the new file readable only by you.
+   chmod 600 identity-new.age
+
+   # Show only the type of each key. The PQ key must come first, then the old key:
+   #   AGE-SECRET-KEY-PQ-1
+   #   AGE-SECRET-KEY-1
+   age -d identity-new.age | grep -oE '^AGE-SECRET-KEY-(PQ-)?1'
+
+   # If the order is correct, replace the old identity file.
    mv identity-new.age identity.age
+
+   # Remove the plaintext keys from the shell.
+   unset new_key old_key
    ```
 
    If your identity is a plugin key, such as a YubiKey, check whether the plugin can make PQ keys. Vaultix has not been tested with PQ plugin keys.
@@ -93,22 +119,19 @@ The private key must be on the host before the new configuration activates. If i
 
    If any key stays classic, `edit` fails with `Cannot combine post-quantum and non-post-quantum recipients`.
 
-3. Re-encrypt each secret. Open it with `edit` and save it without changes. Because the old key decrypted the file, `edit` writes it again for the new keys. To do this for all files without an editor, use `true` as the editor:
+3. Re-encrypt each secret. Open it with `edit` and save it without changes. Because the old key decrypted the file, `edit` writes it again for the new keys. Do this for every source `.age` file:
 
    ```bash
-   for file in ./secrets/*.age; do
-     VISUAL=true nix run .#vaultix.app.x86_64-linux.edit -- "$file"
-   done
+   # VISUAL=true runs the command `true` as the editor. It exits without a change.
+   # Remove it to see the secret in your own editor.
+   VISUAL=true nix run .#vaultix.app.x86_64-linux.edit -- ./secrets/example.age
    ```
 
-   Change the file pattern if your secrets are in other directories.
-
-4. Make sure that every file uses PQ encryption. This command prints the files that do not:
+4. Make sure that every source file uses PQ encryption:
 
    ```bash
-   for file in ./secrets/*.age; do
-     age-inspect "$file" | grep -q 'This file uses post-quantum encryption' || echo "$file"
-   done
+   # The output must contain "This file uses post-quantum encryption".
+   age-inspect ./secrets/example.age
    ```
 
 5. Remove the old key from your identity file. Anyone who has the old key can read the old ciphertexts in your Git history. Keep it as safe as before, or destroy it.
@@ -116,7 +139,10 @@ The private key must be on the host before the new configuration activates. If i
 6. Re-encrypt the host caches, add the changes to Git, and deploy:
 
    ```bash
+   # Encrypt the secrets for every host again, because the source files changed.
    nix run .#vaultix.app.x86_64-linux.renc
+
+   # Add the source files and the host caches. Nix does not see files that Git does not track.
    git add ./secrets
    ```
 
