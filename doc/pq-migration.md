@@ -137,7 +137,7 @@ The commands in this section are examples, not a script. Read the comments, chan
    VISUAL=true nix run .#vaultix.app.x86_64-linux.edit -- ./secrets/example.age
    ```
 
-   If your old key is an SSH key, `edit` cannot decrypt the file with the new identity. Use age instead:
+   If your old key is an SSH key, use age from Bash to decrypt with the old key and encrypt to the new recipients:
 
    ```bash
    # Save your new public key.
@@ -150,10 +150,20 @@ The commands in this section are examples, not a script. Read the comments, chan
    # Decrypt with the SSH key, and encrypt to the new keys. The plaintext stays off the disk.
    age -d -i ~/.ssh/id_ed25519 ./secrets/example.age | age -R recipients.txt -o example-new.age
 
-   # Show the size of the secret in bytes. If it is 0, the decryption failed: do not continue.
-   age -d -i identity-new.txt example-new.age | wc -c
+   # Run this immediately after the pipeline to check both age exit codes.
+   printf '%s\n' "${PIPESTATUS[@]}"
+   ```
 
-   # If the size is correct, replace the old file.
+   Once both exit codes are `0`, verify that the new identity can decrypt the new file:
+
+   ```bash
+   # Discard the plaintext. Use identity-new.age if you protected the key with a passphrase.
+   age -d -i identity-new.txt example-new.age > /dev/null
+   ```
+
+   Replace the old file only after that check succeeds:
+
+   ```bash
    mv example-new.age ./secrets/example.age
    ```
 
