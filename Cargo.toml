@@ -30,7 +30,7 @@ pinentry = "0.8"
 rpassword = "7.4.0"
 serde = "1.0.228"
 serde_json = "1.0.149"
-simple_logger = "5.1.0"
+simple_logger = { version = "5.1.0", features = ["stderr"] }
 strum_macros = "0.27.2"
 subtle = "2.6.1"
 sys-mount = "3.1.0"

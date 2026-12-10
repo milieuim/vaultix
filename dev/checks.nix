@@ -114,6 +114,22 @@
               touch "$out"
             '';
 
+        deployment-manifest-integration =
+          pkgs.runCommand "vaultix-deployment-manifest-integration"
+            {
+              nativeBuildInputs = [
+                self'.packages.default
+                pkgs.rage
+                pkgs.openssh
+                pkgs.python3
+                pkgs.coreutils
+              ];
+            }
+            ''
+              bash ${./manifest-integration.sh}
+              touch "$out"
+            '';
+
         identity-edit-integration =
           pkgs.runCommand "vaultix-identity-edit-integration"
             {
@@ -184,8 +200,12 @@
               flakeSource = builtins.unsafeDiscardStringContext self.outPath;
             }
             ''
-              if ! grep -q -e '-secret-meta-tester$' ${closure}/store-paths; then
-                echo "the closure does not contain the profile of the test host" >&2
+              if ! grep -q -e '-secret-deployment-plan-tester$' ${closure}/store-paths; then
+                echo "the closure does not contain the deployment plan of the test host" >&2
+                exit 1
+              fi
+              if grep -q -e '-secret-meta-tester$' ${closure}/store-paths; then
+                echo "the vaultix services depend on the unstripped legacy profile" >&2
                 exit 1
               fi
               if grep -Fx "$flakeSource" ${closure}/store-paths; then
