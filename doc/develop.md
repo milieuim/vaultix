@@ -39,6 +39,11 @@ input and cannot replace an original profile for `renc`. The optional `plan`
 command writes JSON to stdout and accepts an existing manifest for validation
 and stable reserialization. Unsupported manifest versions fail explicitly.
 
+Each deployment phase resolves its own decryption dependencies. An early template
+can read a normal-phase secret without installing that secret early; unrelated
+normal-phase ciphertext is not accessed by early activation. The manifest check
+still validates the complete cache set during preparation/build.
+
 ## Format
 
 This repo follows `nixfmt-rfc-style` style, reformat with running `nixfmt .`.

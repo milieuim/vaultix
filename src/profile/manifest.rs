@@ -106,7 +106,7 @@ impl ProfileInput {
         match self {
             Self::Legacy(profile) => profile.deploy(early),
             Self::Prepared(manifest) => {
-                manifest.check()?;
+                validate_version(manifest.schema_version)?;
                 manifest.profile.deploy_prepared(early, manifest.bindings())
             }
         }
