@@ -84,7 +84,7 @@ mod tests {
         let mut writer = encryptor.wrap_output(&mut ciphertext).unwrap();
         writer.write_all(original.as_bytes()).unwrap();
         writer.finish().unwrap();
-        fs::write(&path, ciphertext).unwrap();
+        fs::write(&path, &ciphertext).unwrap();
         let secret = |replacement: Option<&str>| -> Secret {
             let mut insert = serde_json::Map::new();
             if let Some(replacement) = replacement {
@@ -117,12 +117,33 @@ mod tests {
             .collect::<Vec<_>>();
         #[expect(deprecated)]
         let other_identity = age::x25519::Identity::generate();
-        let values =
-            decrypt_bindings(&bindings, &[Box::new(other_identity), Box::new(identity)]).unwrap();
+        let mut identities: [Box<dyn Identity>; 2] = [Box::new(other_identity), Box::new(identity)];
+        let values = decrypt_bindings(&bindings, &identities).unwrap();
         assert!(Rc::ptr_eq(&values["raw-a"], &values["raw-b"]));
         assert_eq!(values["raw-a"].inner_ref(), original.as_bytes());
         assert_eq!(values["first"].inner_ref(), b"value=first");
         assert_eq!(values["second"].inner_ref(), b"value=second");
         assert!(!Rc::ptr_eq(&values["first"], &values["second"]));
+
+        // Change one base64 character of the header MAC so the header still parses.
+        let prefix = b"\n--- ";
+        let mac = ciphertext
+            .windows(prefix.len())
+            .position(|w| w == prefix)
+            .expect("age header MAC")
+            + prefix.len();
+        ciphertext[mac] = if ciphertext[mac] == b'A' { b'B' } else { b'A' };
+        fs::write(&path, ciphertext).unwrap();
+
+        // A later non-matching identity must not hide the matching identity's MAC error.
+        identities.reverse();
+        let error = decrypt_bindings(&bindings, &identities).unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<age::DecryptError>(),
+                Some(age::DecryptError::InvalidMac)
+            ),
+            "{error:?}"
+        );
     }
 }
