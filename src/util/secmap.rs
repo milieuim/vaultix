@@ -73,9 +73,7 @@ pub(crate) fn is_usable_cache_file(path: impl AsRef<Path>) -> Result<bool> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => Ok(metadata.file_type().is_file() && metadata.len() > 0),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e).wrap_err_with(|| {
-            eyre!("inspect cache file failed: {}", path.display())
-        }),
+        Err(e) => Err(e).wrap_err_with(|| eyre!("inspect cache file failed: {}", path.display())),
     }
 }
 
@@ -433,6 +431,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn cache_file_validity_requires_nonempty_regular_file() {
         let dir = TestDir::new();
 
@@ -454,6 +453,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn cache_file_validity_rejects_symlinks() {
         let dir = TestDir::new();
 

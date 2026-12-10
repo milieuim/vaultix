@@ -1,7 +1,7 @@
 use eyre::{Context, ContextCompat, Result, eyre};
 use log::debug;
 
-use crate::util::secmap::{is_usable_cache_file, RencBuilder, RencCtx};
+use crate::util::secmap::{RencBuilder, RencCtx, is_usable_cache_file};
 
 use super::renc::CompleteProfile;
 
