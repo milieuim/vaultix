@@ -1,4 +1,4 @@
-use eyre::{Result, bail};
+use eyre::{Context, Result, bail};
 use lib::plan::PLAN_VERSION;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -48,13 +48,7 @@ impl DeploymentManifest {
     }
 
     pub fn check(&self) -> Result<()> {
-        if self.schema_version != PLAN_VERSION {
-            bail!(
-                "unsupported deployment manifest version {}; expected {}",
-                self.schema_version,
-                PLAN_VERSION
-            );
-        }
+        validate_version(self.schema_version)?;
         for binding in self.bindings() {
             if !binding.ciphertext.is_file() {
                 bail!(
@@ -68,6 +62,13 @@ impl DeploymentManifest {
     }
 }
 
+fn validate_version(version: u32) -> Result<()> {
+    if version != PLAN_VERSION {
+        bail!("unsupported deployment manifest version {version}; expected {PLAN_VERSION}");
+    }
+    Ok(())
+}
+
 pub enum ProfileInput {
     Legacy(Profile),
     Prepared(DeploymentManifest),
@@ -76,16 +77,10 @@ pub enum ProfileInput {
 impl ProfileInput {
     pub fn parse(json: &str) -> Result<Self> {
         let value: serde_json::Value = serde_json::from_str(json)?;
-        if value.get("schemaVersion").is_some() {
-            let manifest: DeploymentManifest = serde_json::from_value(value)?;
-            if manifest.schema_version != PLAN_VERSION {
-                bail!(
-                    "unsupported deployment manifest version {}; expected {}",
-                    manifest.schema_version,
-                    PLAN_VERSION
-                );
-            }
-            Ok(Self::Prepared(manifest))
+        if let Some(version) = value.get("schemaVersion") {
+            let version = u32::deserialize(version).wrap_err("invalid manifest schemaVersion")?;
+            validate_version(version)?;
+            Ok(Self::Prepared(serde_json::from_value(value)?))
         } else {
             Ok(Self::Legacy(serde_json::from_value(value)?))
         }

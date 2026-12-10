@@ -405,9 +405,14 @@ fn deployment_manifest_uses_host_ciphertext_without_original_sources() {
             .success()
     );
     assert_success(&fixture.renc(&fixture.admin_identity));
-    let output = fixture.command().arg("plan").output().unwrap();
+    let output = fixture
+        .command()
+        .env("RUST_LOG", "trace")
+        .arg("plan")
+        .output()
+        .unwrap();
     assert_success(&output);
-    let mut manifest: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(manifest["schemaVersion"], 1);
     assert_eq!(
         manifest["profile"]["secrets"]["first-binding"]["file"],
@@ -430,13 +435,12 @@ fn deployment_manifest_uses_host_ciphertext_without_original_sources() {
     assert_success(&repeated);
     assert_eq!(repeated.stdout, output.stdout);
     assert!(!fixture.check().status.success());
-    manifest["schemaVersion"] = json!(999);
-    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    fs::write(&path, r#"{"schemaVersion":999}"#).unwrap();
     let unsupported = run("check");
     assert!(!unsupported.status.success());
     assert!(
         String::from_utf8_lossy(&unsupported.stderr)
-            .contains("unsupported deployment manifest version")
+            .contains("unsupported deployment manifest version 999; expected 1")
     );
 }
 
