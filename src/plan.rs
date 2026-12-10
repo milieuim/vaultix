@@ -17,7 +17,7 @@ pub struct HostInput<'a> {
     pub sources: Vec<&'a str>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SourceId(pub usize);
 
 #[derive(Debug)]
@@ -107,7 +107,10 @@ impl RencPlan {
             for path in &input.sources {
                 let source = sources.id(path)?;
                 let key = cache_key(&sources.get(source)?.ciphertext, input.recipient).to_string();
-                jobs.entry(key).or_insert(source);
+                // Sources::read assigns IDs in lexicographic path order.
+                jobs.entry(key)
+                    .and_modify(|selected| *selected = (*selected).min(source))
+                    .or_insert(source);
             }
         }
         Ok(Self {
@@ -180,8 +183,8 @@ mod tests {
     }
 
     #[test]
-    fn identical_ciphertext_paths_share_one_artifact_but_recipients_do_not() {
-        let inputs = [
+    fn identical_ciphertext_uses_each_hosts_smallest_declared_path_in_any_order() {
+        let mut inputs = [
             HostInput {
                 id: "a",
                 recipient: "key-a",
@@ -189,17 +192,22 @@ mod tests {
             },
             HostInput {
                 id: "b",
-                recipient: "key-b",
-                sources: vec!["one.age"],
+                recipient: "key-a",
+                sources: vec!["two.age"],
             },
         ];
         let sources = Sources::read(&inputs, |_| Ok(vec![1, 2, 3])).unwrap();
         let plan = RencPlan::create(&inputs, &sources).unwrap();
-        assert_eq!(plan.hosts[0].jobs.len(), 1);
-        assert_ne!(
-            plan.hosts[0].jobs[0].cache_key,
-            plan.hosts[1].jobs[0].cache_key
-        );
+        inputs[0].sources.reverse();
+        inputs.reverse();
+        assert_eq!(plan, RencPlan::create(&inputs, &sources).unwrap());
+
+        let expected_job = |path| RencJob {
+            source: sources.id(path).unwrap(),
+            cache_key: blake3::hash(b"\x01\x02\x03key-a").to_string(),
+        };
+        assert_eq!(plan.hosts[0].jobs, [expected_job("one.age")]);
+        assert_eq!(plan.hosts[1].jobs, [expected_job("two.age")]);
     }
 
     #[test]
