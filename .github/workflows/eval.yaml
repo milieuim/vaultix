@@ -29,6 +29,12 @@ jobs:
         run: |
           nix build .
 
+      - name: Run Rust tests
+        run: nix build .#checks.x86_64-linux.crate-nextest
+
+      - name: Test deployment manifest integration
+        run: nix build --option allow-import-from-derivation false .#checks.x86_64-linux.deployment-manifest-integration
+
       - name: Test identity editing
         run: nix build .#checks.x86_64-linux.identity-edit-integration
 

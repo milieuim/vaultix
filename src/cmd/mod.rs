@@ -121,6 +121,7 @@ impl Args {
                     .deploy(*early)
             }
             SubCmd::Plan(_) => {
+                log::debug!("preparing deployment manifest");
                 let profile = profile()?;
                 let [profile] = profile.as_slice() else {
                     return Err(eyre!("plan must provide one single profile"));
