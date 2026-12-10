@@ -51,7 +51,7 @@ impl<'a> CompleteProfile<'a> {
         let ctx = RencCtx::create(&self)?;
         let mut materia = RencBuilder::create(&self).build_inrepo(&ctx, cache_path.clone());
         materia.clean_outdated(cache_path)?;
-        materia.retain_noexist();
+        materia.retain_unusable()?;
 
         let ParsedIdentity { identity, .. } = RawIdentity::from(identity).try_into()?;
 
