@@ -66,6 +66,19 @@ where
         Ok(buffer)
     }
 }
+
+pub(crate) fn is_usable_cache_file(path: impl AsRef<Path>) -> Result<bool> {
+    let path = path.as_ref();
+
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.file_type().is_file() && metadata.len() > 0),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).wrap_err_with(|| {
+            eyre!("inspect cache file failed: {}", path.display())
+        }),
+    }
+}
+
 // identifier, recip
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
 pub struct HostInfo<'a>(&'a str, &'a str);
@@ -144,9 +157,6 @@ impl<'a, W> RencData<'a, W> {
     }
     fn inner_ref(&self) -> &HashMap<(&'a Secret, HostInfo<'a>), SecPathBuf<W>> {
         &self.0
-    }
-    fn inner_ref_mut(&mut self) -> &mut HashMap<(&'a Secret, HostInfo<'a>), SecPathBuf<W>> {
-        &mut self.0
     }
     fn have(&self, p: &PathBuf) -> bool {
         for ip in self.inner_ref().values() {
@@ -306,10 +316,18 @@ impl<'a> RencData<'a, InRepo> {
         })
     }
 
-    /// retain non exist path
-    pub fn retain_noexist(&mut self) {
-        // TODO: check if all cache added to git?
-        self.inner_ref_mut().retain(|_, v| !v.path.exists())
+    /// Retain cache entries whose target files are unusable.
+    pub fn retain_unusable(&mut self) -> Result<()> {
+        let mut retained = HashMap::with_capacity(self.0.len());
+
+        for (key, path) in &self.0 {
+            if !is_usable_cache_file(&path.path)? {
+                retained.insert(key.clone(), path.clone());
+            }
+        }
+
+        self.0 = retained;
+        Ok(())
     }
 
     pub fn build_instance(&self) -> RencInstance<'a> {
@@ -378,5 +396,73 @@ impl<'a> FromIterator<(&'a profile::Secret, SecBuf<AgeEnc>)> for RencCtx<'a, Age
             m.insert(i.0, i.1);
         }
         Self(m)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            loop {
+                let path = std::env::temp_dir().join(format!(
+                    "vaultix-secmap-test-{}-{}",
+                    std::process::id(),
+                    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+                ));
+
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("create test directory failed: {e}"),
+                }
+            }
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn cache_file_validity_requires_nonempty_regular_file() {
+        let dir = TestDir::new();
+
+        let missing = dir.0.join("missing");
+        assert!(!is_usable_cache_file(&missing).unwrap());
+
+        let empty = dir.0.join("empty");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!is_usable_cache_file(&empty).unwrap());
+
+        let nonempty = dir.0.join("nonempty");
+        std::fs::write(&nonempty, b"encrypted").unwrap();
+        assert!(is_usable_cache_file(&nonempty).unwrap());
+
+        let directory = dir.0.join("directory");
+        std::fs::create_dir(&directory).unwrap();
+        assert!(!is_usable_cache_file(&directory).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_file_validity_rejects_symlinks() {
+        let dir = TestDir::new();
+
+        let target = dir.0.join("target");
+        std::fs::write(&target, b"encrypted").unwrap();
+
+        let link = dir.0.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(!is_usable_cache_file(&link).unwrap());
     }
 }

@@ -1,7 +1,7 @@
 use eyre::{Context, ContextCompat, Result, eyre};
 use log::debug;
 
-use crate::util::secmap::{RencBuilder, RencCtx};
+use crate::util::secmap::{is_usable_cache_file, RencBuilder, RencCtx};
 
 use super::renc::CompleteProfile;
 
@@ -21,7 +21,7 @@ impl CompleteProfile<'_> {
 
         inst.values().try_for_each(|p| {
             debug!("checking in-store path: {}", p.path.display());
-            if !p.path.exists() {
+            if !is_usable_cache_file(&p.path)? {
                 return Err(eyre!(
                     "See https://milieuim.github.io/vaultix/nix-apps.html#renc"
                 ))
