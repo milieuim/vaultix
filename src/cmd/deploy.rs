@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::{self, Permissions},
     io::{self, ErrorKind},
     os::unix::fs::PermissionsExt,
@@ -263,8 +264,6 @@ impl Profile {
             return Ok(());
         }
 
-        let host_prv_keys = self.get_host_key_identities()?;
-
         // single execution expect only accept a list of secrets that
         // "for user or not" are the same, which promised by the nixos module.
         let symlink_dst = if early {
@@ -288,8 +287,13 @@ impl Profile {
             None => self.cached_secrets()?,
         };
         let phase = self.phase_plan(early, bindings)?;
-        let plain_map = decrypt_bindings(&phase.bindings, &host_prv_keys)
-            .wrap_err("decrypt failed, please delete cache dir and try re-encrypt")?;
+        let plain_map = if phase.bindings.is_empty() {
+            HashMap::new()
+        } else {
+            let host_prv_keys = self.get_host_key_identities()?;
+            decrypt_bindings(&phase.bindings, &host_prv_keys)
+                .wrap_err("decrypt failed, please delete cache dir and try re-encrypt")?
+        };
 
         let generation_dir = self.init_generation_dir(early)?;
 
@@ -356,7 +360,7 @@ impl Profile {
         } else {
             info!("start templates deployment");
             // new map with {{ hash }} String as key, content as value
-            let hashstr_content_map: std::collections::HashMap<&str, &Vec<u8>> = plain_map
+            let hashstr_content_map: HashMap<&str, &Vec<u8>> = plain_map
                 .iter()
                 .map(|(k, v)| {
                     self.placeholder
@@ -451,14 +455,14 @@ mod tests {
                 }],
                 "cacheInStore": "/nonexistent/cache"
             },
-            "secrets": {},
-            "templates": {
+            "secrets": {
                 "test": {
-                    "name": "test", "content": "test", "trim": false,
+                    "id": "test", "name": "test", "file": "/dev/null",
                     "group": "root", "mode": "0400", "owner": "root",
-                    "path": "/run/vaultix/test"
+                    "path": "/run/vaultix/test", "insert": {}, "cleanPlaceholder": false
                 }
             },
+            "templates": {},
             "beforeUserborn": [],
             "placeholder": {}
         }))

@@ -180,3 +180,31 @@ assert_deployment 1 0
 vaultix -p manifest.json deploy --early
 assert_deployment 1 1
 vaultix -p manifest.json check
+
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+manifest = json.loads(Path("manifest.json").read_text())
+profile = manifest["profile"]
+profile["settings"]["hostKeys"] = []
+template = profile["templates"]["normal-template"]
+profile["secrets"] = {"early-secret": profile["secrets"]["early-secret"]}
+profile["placeholder"] = {"early-secret": profile["placeholder"]["early-secret"]}
+profile["templates"] = {}
+profile["beforeUserborn"] = ["early-secret"]
+Path("all-early.json").write_text(json.dumps(manifest))
+
+template["content"] = "literal template\n"
+profile.update(secrets={}, placeholder={}, templates={"normal-template": template}, beforeUserborn=[])
+Path("literal-template.json").write_text(json.dumps(manifest))
+PY
+
+# An empty normal phase must replace the previous generation, hiding its secrets.
+vaultix -p all-early.json deploy
+test "$(readlink decrypted)" = "$PWD/mount/normal/2"
+test -d decrypted
+test -z "$(ls -A decrypted/)"
+
+vaultix -p literal-template.json deploy
+printf 'literal template\n' | cmp - decrypted/normal-template
