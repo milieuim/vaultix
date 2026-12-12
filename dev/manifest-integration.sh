@@ -79,6 +79,11 @@ late = dict(profile["secrets"]["normal-secret"])
 late.update(id="late-only", name="late-only", file=str(work / "source-late.age"), path=str(work / "decrypted" / "late-only"))
 profile["secrets"]["late-only"] = late
 profile["placeholder"]["late-only"] = "{{ " + hashlib.sha256(b"late-only").hexdigest() + " }}"
+# A secret with its own path is written there, not into the generation.
+custom = dict(profile["secrets"]["normal-secret"])
+custom.update(id="custom-path", name="custom-path", mode="0644", path=str(work / "elsewhere" / "nested" / "custom-path"))
+profile["secrets"]["custom-path"] = custom
+profile["placeholder"]["custom-path"] = "{{ " + hashlib.sha256(b"custom-path").hexdigest() + " }}"
 (work / "legacy.json").write_text(json.dumps(profile))
 PY
 
@@ -167,6 +172,18 @@ PY
 
 vaultix -p manifest.json deploy
 assert_deployment 0 -1
+python3 - <<'PY'
+import os
+from pathlib import Path
+import stat
+
+path = Path.cwd() / "elsewhere" / "nested" / "custom-path"
+metadata = path.lstat()
+assert stat.S_ISREG(metadata.st_mode), "custom path is not a regular file"
+assert stat.S_IMODE(metadata.st_mode) == 0o644, "wrong permissions for the custom path"
+assert (metadata.st_uid, metadata.st_gid) == (os.getuid(), os.getgid()), "wrong owner/group for the custom path"
+assert path.read_bytes() == b"manifest integration secret\n", "wrong value at the custom path"
+PY
 # An unrelated normal-phase artifact must not be read or decrypted by --early.
 late_artifact="$(python3 -c 'import json; print(json.load(open("manifest.json"))["profile"]["secrets"]["late-only"]["file"])')"
 mv "$late_artifact" late-artifact.backup

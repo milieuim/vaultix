@@ -1,9 +1,11 @@
+pub mod install;
 pub mod manifest;
 pub mod phase;
 pub mod placeholder;
 pub mod template;
 
 use eyre::Result;
+use install::InstallSpec;
 use lib::plan::{HostInput, Sources, cache_key};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, path::PathBuf};
@@ -32,11 +34,8 @@ pub struct InsertSet(pub HashMap<String, Insert>);
 pub struct Secret {
     pub id: String,
     pub file: String,
-    pub group: String,
-    pub mode: String,
-    pub name: String,
-    pub owner: String,
-    pub path: String,
+    #[serde(flatten)]
+    pub install: InstallSpec,
     pub insert: InsertSet,
     pub clean_placeholder: bool,
 }
@@ -44,13 +43,10 @@ pub struct Secret {
 #[derive(Debug, Deserialize, Serialize, Clone, Eq, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Template {
-    pub name: String,
     pub content: String,
     pub trim: bool,
-    pub group: String,
-    pub mode: String,
-    pub owner: String,
-    pub path: String,
+    #[serde(flatten)]
+    pub install: InstallSpec,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Eq, PartialEq, Default)]
@@ -122,27 +118,3 @@ impl Profile {
             .collect()
     }
 }
-
-pub trait DeployFactor {
-    fn mode(&self) -> &String;
-    fn owner(&self) -> &String;
-    fn name(&self) -> &String;
-    fn group(&self) -> &String;
-    fn path(&self) -> &String;
-}
-
-macro_rules! impl_deploy_factor {
-    ($type:ty, [ $($field:ident),+ $(,)? ]) => {
-        impl DeployFactor for $type {
-            $(
-                fn $field(&self) -> &String {
-                    &self.$field
-                }
-            )+
-        }
-    };
-}
-
-impl_deploy_factor!(&Secret, [mode, owner, name, group, path]);
-
-impl_deploy_factor!(&Template, [mode, owner, name, group, path]);

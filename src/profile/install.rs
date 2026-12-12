@@ -1,0 +1,142 @@
+//! Where and how a secret or a template is installed.
+
+use std::path::{Path, PathBuf};
+
+use eyre::{Context, Result};
+use log::warn;
+use serde::{Deserialize, Serialize};
+
+use crate::parser::parse_permissions_str;
+
+/// Installation settings that secrets and templates share, as the NixOS module writes them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+pub struct InstallSpec {
+    pub name: String,
+    pub path: String,
+    pub mode: String,
+    pub owner: String,
+    pub group: String,
+}
+
+/// Where a file is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// This path relative to the new generation directory. The directory of the phase,
+    /// such as `/run/vaultix`, links to that generation.
+    Generation(&'a Path),
+    /// This path, which the user set with `path`.
+    Path(&'a Path),
+}
+
+/// An installation step, checked before anything is decrypted or written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Install<'a> {
+    pub name: &'a str,
+    pub target: Target<'a>,
+    pub mode: u32,
+    pub owner: &'a str,
+    pub group: &'a str,
+}
+
+impl InstallSpec {
+    /// `phase_dir` is the directory that links to the generation of the phase.
+    /// Users and groups are looked up only when the file is written.
+    pub fn plan(&self, phase_dir: &Path) -> Result<Install<'_>> {
+        let mode = parse_permissions_str(&self.mode).wrap_err_with(|| {
+            format!(
+                "invalid mode `{}`: use an octal mode such as `0400`",
+                self.mode
+            )
+        })?;
+        // Paths are compared by component, so `/run/vaultix//a` is the default path of `a`.
+        let default_path = phase_dir.join(&self.name);
+        let path = Path::new(&self.path);
+        let target = if path == default_path {
+            Target::Generation(Path::new(&self.name))
+        } else {
+            if path.starts_with(&default_path) {
+                warn!(
+                    "`{}` is installed inside the decrypted directory. Set `name` instead of `path`.",
+                    self.path
+                );
+            }
+            Target::Path(path)
+        };
+        Ok(Install {
+            name: &self.name,
+            target,
+            mode,
+            owner: &self.owner,
+            group: &self.group,
+        })
+    }
+}
+
+impl Install<'_> {
+    pub fn destination(&self, generation_dir: &Path) -> PathBuf {
+        match self.target {
+            Target::Generation(path) => generation_dir.join(path),
+            Target::Path(path) => path.to_path_buf(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(name: &str, path: &str, mode: &str) -> InstallSpec {
+        InstallSpec {
+            name: name.to_owned(),
+            path: path.to_owned(),
+            mode: mode.to_owned(),
+            owner: "alice".to_owned(),
+            group: "users".to_owned(),
+        }
+    }
+
+    #[test]
+    fn default_path_is_installed_in_the_generation() {
+        let generation = Path::new("/run/vaultix.d/normal/3");
+        for (name, path) in [
+            ("token", "/run/vaultix/token"),
+            ("token", "/run/vaultix//token"),
+            ("dir/token", "/run/vaultix/dir/token"),
+        ] {
+            let spec = spec(name, path, "0640");
+            let install = spec.plan(Path::new("/run/vaultix")).unwrap();
+            assert_eq!(install.target, Target::Generation(Path::new(name)));
+            assert_eq!(install.destination(generation), generation.join(name));
+            assert_eq!(install.mode, 0o640);
+            assert_eq!((install.owner, install.group), ("alice", "users"));
+        }
+    }
+
+    #[test]
+    fn other_paths_are_installed_where_the_user_set_them() {
+        let generation = Path::new("/run/vaultix.d/normal/3");
+        for path in [
+            "/etc/app/token",
+            // The default directory of the other phase.
+            "/run/vaultix-for-user/token",
+            "/run/vaultix/token/inside",
+        ] {
+            let spec = spec("token", path, "400");
+            let install = spec.plan(Path::new("/run/vaultix")).unwrap();
+            assert_eq!(install.target, Target::Path(Path::new(path)));
+            assert_eq!(install.destination(generation), Path::new(path));
+            assert_eq!(install.mode, 0o400);
+        }
+    }
+
+    #[test]
+    fn invalid_mode_is_rejected_before_installation() {
+        let error = spec("token", "/run/vaultix/token", "u=r")
+            .plan(Path::new("/run/vaultix"))
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("invalid mode `u=r`"),
+            "{error:#}"
+        );
+    }
+}
