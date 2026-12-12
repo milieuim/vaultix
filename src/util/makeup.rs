@@ -1,4 +1,13 @@
-use std::{collections::BTreeMap, fs, io::Write, iter, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fs,
+    io::Write,
+    iter,
+    num::NonZeroUsize,
+    path::Path,
+    sync::Arc,
+    thread::{self, ScopedJoinHandle},
+};
 
 use age::{Identity, Recipient};
 use eyre::{Context, ContextCompat, Result, eyre};
@@ -68,6 +77,30 @@ pub fn makeup(
     cache: &Path,
     ident: Box<dyn Identity>,
 ) -> Result<()> {
+    let workers = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    makeup_with_workers(plan, sources, cache, ident, workers)
+}
+
+fn join_worker(
+    errors: &mut Vec<eyre::Report>,
+    (host, worker): (String, ScopedJoinHandle<'_, Result<()>>),
+) {
+    match worker.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => errors.push(err.wrap_err(format!("host {host}"))),
+        Err(_) => errors.push(eyre!("re-encryption worker for {host} panicked")),
+    }
+}
+
+/// Each worker holds an encrypted copy of a secret, so the number of running workers,
+/// not the number of hosts, sets the peak memory.
+fn makeup_with_workers(
+    plan: RencPlan,
+    sources: &Sources,
+    cache: &Path,
+    ident: Box<dyn Identity>,
+    max_workers: usize,
+) -> Result<()> {
     info!("re-encrypting...");
     debug!("total {} host(s) in plan", plan.hosts.len());
 
@@ -99,9 +132,12 @@ pub fn makeup(
     }
 
     let mut errors = Vec::new();
-    std::thread::scope(|scope| {
-        let mut workers = Vec::new();
+    thread::scope(|scope| {
+        let mut workers = VecDeque::new();
         for (host, missing) in hosts {
+            if workers.len() >= max_workers {
+                join_worker(&mut errors, workers.pop_front().expect("running worker"));
+            }
             // Identities may require interactive callbacks and need not be Send.
             // Prepare each host on this thread; workers only encrypt and write.
             let prepared = (|| -> Result<_> {
@@ -147,7 +183,7 @@ pub fn makeup(
                         }
                         Ok(())
                     });
-                    workers.push((host.id, worker));
+                    workers.push_back((host.id, worker));
                 }
                 Err(err) => errors.push(err),
             }
@@ -156,12 +192,8 @@ pub fn makeup(
             plaintexts.cache.is_empty(),
             "plaintexts outlive their hosts"
         );
-        for (host, worker) in workers {
-            match worker.join() {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => errors.push(err.wrap_err(format!("host {host}"))),
-                Err(_) => errors.push(eyre!("re-encryption worker for {host} panicked")),
-            }
+        for worker in workers {
+            join_worker(&mut errors, worker);
         }
     });
 
@@ -247,6 +279,7 @@ mod tests {
         a: Vec<&'static str>,
         b: Vec<&'static str>,
         admin: age::pq::Identity,
+        max_workers: usize,
     ) -> (Result<()>, usize, TempDir, [age::pq::Identity; 2]) {
         let hosts = [age::pq::Identity::generate(), age::pq::Identity::generate()];
         let recipients = hosts
@@ -277,7 +310,7 @@ mod tests {
         let plan = RencPlan::create(&inputs, &sources).unwrap();
         let calls = Rc::new(Cell::new(0));
         let cache = TempDir::new();
-        let result = makeup(
+        let result = makeup_with_workers(
             plan,
             &sources,
             &cache.0,
@@ -285,6 +318,7 @@ mod tests {
                 inner: admin,
                 calls: Rc::clone(&calls),
             }),
+            max_workers,
         );
         (result, calls.get(), cache, hosts)
     }
@@ -292,46 +326,57 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn shared_source_is_decrypted_once_for_all_hosts() {
-        let admin = age::pq::Identity::generate();
-        let files = [
-            ("shared.age", encrypt(b"shared", &admin.to_public())),
-            ("private.age", encrypt(b"private", &admin.to_public())),
-        ];
-        let (result, calls, cache, hosts) = run(
-            &files,
-            vec!["shared.age", "private.age"],
-            vec!["shared.age"],
-            admin,
-        );
-        result.unwrap();
-        assert_eq!(calls, 2, "each source must be decrypted once");
+        // With one worker, the second host waits for the first one to finish.
+        for max_workers in [1, 4] {
+            let admin = age::pq::Identity::generate();
+            let files = [
+                ("shared.age", encrypt(b"shared", &admin.to_public())),
+                ("private.age", encrypt(b"private", &admin.to_public())),
+            ];
+            let (result, calls, cache, hosts) = run(
+                &files,
+                vec!["shared.age", "private.age"],
+                vec!["shared.age"],
+                admin,
+                max_workers,
+            );
+            result.unwrap();
+            assert_eq!(calls, 2, "each source must be decrypted once");
 
-        let read = |host: &str, identity: &age::pq::Identity| {
-            let mut values = fs::read_dir(cache.0.join(host))
-                .unwrap()
-                .map(|entry| decrypt(&entry.unwrap().path(), identity))
-                .collect::<Vec<_>>();
-            values.sort();
-            values
-        };
-        assert_eq!(
-            read("a", &hosts[0]),
-            [b"private".to_vec(), b"shared".to_vec()]
-        );
-        assert_eq!(read("b", &hosts[1]), [b"shared".to_vec()]);
+            let read = |host: &str, identity: &age::pq::Identity| {
+                let mut values = fs::read_dir(cache.0.join(host))
+                    .unwrap()
+                    .map(|entry| decrypt(&entry.unwrap().path(), identity))
+                    .collect::<Vec<_>>();
+                values.sort();
+                values
+            };
+            assert_eq!(
+                read("a", &hosts[0]),
+                [b"private".to_vec(), b"shared".to_vec()]
+            );
+            assert_eq!(read("b", &hosts[1]), [b"shared".to_vec()]);
+        }
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
     fn failed_source_is_not_decrypted_again_for_later_hosts() {
-        let admin = age::pq::Identity::generate();
-        let other = age::pq::Identity::generate();
-        let files = [("foreign.age", encrypt(b"foreign", &other.to_public()))];
-        let (result, calls, cache, _) =
-            run(&files, vec!["foreign.age"], vec!["foreign.age"], admin);
-        let error = result.unwrap_err().to_string();
-        assert_eq!(error, "2 host(s) failed to re-encrypt");
-        assert_eq!(calls, 1, "a failed source must not be decrypted again");
-        assert!(!cache.0.join("a").exists() && !cache.0.join("b").exists());
+        for max_workers in [1, 4] {
+            let admin = age::pq::Identity::generate();
+            let other = age::pq::Identity::generate();
+            let files = [("foreign.age", encrypt(b"foreign", &other.to_public()))];
+            let (result, calls, cache, _) = run(
+                &files,
+                vec!["foreign.age"],
+                vec!["foreign.age"],
+                admin,
+                max_workers,
+            );
+            let error = result.unwrap_err().to_string();
+            assert_eq!(error, "2 host(s) failed to re-encrypt");
+            assert_eq!(calls, 1, "a failed source must not be decrypted again");
+            assert!(!cache.0.join("a").exists() && !cache.0.join("b").exists());
+        }
     }
 }
