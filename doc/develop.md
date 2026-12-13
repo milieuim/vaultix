@@ -25,6 +25,19 @@ deployment phases, templates, permissions and repeated generations:
 nix build --no-link --option allow-import-from-derivation false .#checks.x86_64-linux.deployment-manifest-integration
 ```
 
+The deploy parity check deploys a fixed profile twice per phase and compares every
+resulting file, mode and generation link with `dev/deploy-parity/expected.json`.
+Vaultix produced that file before deployment used a plan:
+
+```bash
+# Run the check
+nix build --no-link --option allow-import-from-derivation false .#checks.x86_64-linux.deploy-parity
+# Or print the result of the vaultix on PATH; this needs rage, ssh-keygen and python3
+dev/deploy-parity/run.sh manifest > result.json
+# Older versions have no `plan`; deploy the legacy profile with them instead
+dev/deploy-parity/run.sh profile > result-old.json
+```
+
 ## Deployment manifests
 
 The NixOS module prepares a deployment plan in an ordinary build using

@@ -130,6 +130,27 @@
               touch "$out"
             '';
 
+        # Deployment results must match expected.json, which Vaultix produced before
+        # the deployment plan. See dev/deploy-parity/run.sh.
+        deploy-parity =
+          pkgs.runCommand "vaultix-deploy-parity"
+            {
+              nativeBuildInputs = [
+                self'.packages.default
+                pkgs.rage
+                pkgs.openssh
+                pkgs.python3
+                pkgs.diffutils
+              ];
+            }
+            ''
+              for input in manifest profile; do
+                bash ${./deploy-parity}/run.sh "$input" > "$input.json"
+                diff -u ${./deploy-parity/expected.json} "$input.json"
+              done
+              touch "$out"
+            '';
+
         identity-edit-integration =
           pkgs.runCommand "vaultix-identity-edit-integration"
             {

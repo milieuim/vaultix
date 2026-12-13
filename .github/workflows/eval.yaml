@@ -35,6 +35,9 @@ jobs:
       - name: Test deployment manifest integration
         run: nix build --option allow-import-from-derivation false .#checks.x86_64-linux.deployment-manifest-integration
 
+      - name: Test deployment parity
+        run: nix build --option allow-import-from-derivation false .#checks.x86_64-linux.deploy-parity
+
       - name: Test identity editing
         run: nix build .#checks.x86_64-linux.identity-edit-integration
 
