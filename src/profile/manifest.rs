@@ -71,13 +71,17 @@ pub struct TemplateTask {
 }
 
 impl DeployPlan {
-    /// Plans the deployment of a profile. `ciphertexts` maps each secret ID to its host
-    /// ciphertext. Nothing is read, so a missing ciphertext is found only by
-    /// [`DeployPlan::check`].
-    pub fn build(profile: &Profile, ciphertexts: &BTreeMap<&str, PathBuf>) -> Result<Self> {
+    /// Plans the deployment of a profile in the phases in `phases`, where `true` is the
+    /// early phase. `ciphertexts` maps each secret ID to its host ciphertext. Nothing is
+    /// read, so a missing ciphertext is found only by [`DeployPlan::check`].
+    pub fn build(
+        profile: &Profile,
+        ciphertexts: &BTreeMap<&str, PathBuf>,
+        phases: &[bool],
+    ) -> Result<Self> {
         let empty = profile.secrets.is_empty() && profile.templates.is_empty();
         let phase = |early| -> Result<Option<PhasePlan>> {
-            if empty || (early && profile.before_userborn.is_empty()) {
+            if !phases.contains(&early) || empty || (early && profile.before_userborn.is_empty()) {
                 return Ok(None);
             }
             build_phase(profile, early, ciphertexts).map(Some)
@@ -92,15 +96,15 @@ impl DeployPlan {
         })
     }
 
-    /// Plans a legacy profile with the host ciphertexts in `cacheInStore`. This reads
-    /// the original ciphertexts to compute the cache keys.
-    pub fn from_profile(profile: &Profile) -> Result<Self> {
+    /// Plans the phases in `phases` of a legacy profile, with the host ciphertexts in
+    /// `cacheInStore`. This reads the original ciphertexts to compute the cache keys.
+    pub fn from_profile(profile: &Profile, phases: &[bool]) -> Result<Self> {
         let cached = profile.cached_secrets()?;
         let ciphertexts = cached
             .into_iter()
             .map(|binding| (binding.binding, binding.ciphertext))
             .collect();
-        Self::build(profile, &ciphertexts)
+        Self::build(profile, &ciphertexts, phases)
     }
 
     pub fn phase(&self, early: bool) -> Option<&PhasePlan> {
@@ -240,6 +244,9 @@ fn validate_version(version: u32) -> Result<()> {
     Ok(())
 }
 
+/// The early and the normal phase, for [`DeployPlan::build`].
+pub const BOTH_PHASES: &[bool] = &[true, false];
+
 pub enum ProfileInput {
     Legacy(Profile),
     Prepared(DeployPlan),
@@ -275,14 +282,16 @@ impl ProfileInput {
 
     pub fn deploy(&self, early: bool) -> Result<()> {
         match self {
-            Self::Legacy(profile) => DeployPlan::from_profile(profile)?.deploy(early),
+            // Like a plan from an older build, an error in the other phase, such as an
+            // invalid mode, does not stop this phase. `plan` checks both phases.
+            Self::Legacy(profile) => DeployPlan::from_profile(profile, &[early])?.deploy(early),
             Self::Prepared(plan) => plan.deploy(early),
         }
     }
 
     pub fn prepare(&self) -> Result<serde_json::Value> {
         let plan = match self {
-            Self::Legacy(profile) => DeployPlan::from_profile(profile)?,
+            Self::Legacy(profile) => DeployPlan::from_profile(profile, BOTH_PHASES)?,
             Self::Prepared(plan) => plan.clone(),
         };
         plan.check()?;
@@ -326,12 +335,38 @@ mod tests {
     }
 
     fn build(profile: &Profile) -> Result<DeployPlan> {
+        build_phases(profile, BOTH_PHASES)
+    }
+
+    fn build_phases(profile: &Profile, phases: &[bool]) -> Result<DeployPlan> {
         let ciphertexts = profile
             .secrets
             .keys()
             .map(|id| (id.as_str(), PathBuf::from(format!("/cache/{id}"))))
             .collect();
-        DeployPlan::build(profile, &ciphertexts)
+        DeployPlan::build(profile, &ciphertexts, phases)
+    }
+
+    #[test]
+    fn a_phase_is_planned_without_the_errors_of_the_other_phase() {
+        let profile = profile(
+            json!({
+                "early": secret("early", "/early/early", "0400"),
+                "normal": secret("normal", "/normal/normal", "u=r")
+            }),
+            json!({}),
+            &["early"],
+            json!({}),
+        );
+        let error = build(&profile).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("cannot install secret `normal`"),
+            "{error:#}"
+        );
+        let plan = build_phases(&profile, &[true]).unwrap();
+        assert!(plan.normal.is_none());
+        assert_eq!(plan.early.unwrap().secrets[0].value, "early");
+        assert!(build_phases(&profile, &[false]).is_err());
     }
 
     #[test]

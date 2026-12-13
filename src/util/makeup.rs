@@ -1,12 +1,12 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     fs,
     io::Write,
     iter,
     num::NonZeroUsize,
     path::Path,
-    sync::Arc,
-    thread::{self, ScopedJoinHandle},
+    sync::{Arc, mpsc},
+    thread::{self, Scope, ScopedJoinHandle},
 };
 
 use age::{Identity, Recipient};
@@ -92,6 +92,63 @@ fn join_worker(
     }
 }
 
+/// At most `max` running workers. A new worker waits for the first one to finish,
+/// not for the oldest one, so one large host does not leave the other CPUs idle.
+struct Workers<'scope, 'env> {
+    scope: &'scope Scope<'scope, 'env>,
+    max: usize,
+    next: usize,
+    running: BTreeMap<usize, (String, ScopedJoinHandle<'scope, Result<()>>)>,
+    finished: (mpsc::Sender<usize>, mpsc::Receiver<usize>),
+}
+
+/// Reports the end of a worker, also when it panics.
+struct Finished(mpsc::Sender<usize>, usize);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        // `Workers` holds the receiver until it has joined every worker.
+        let _ = self.0.send(self.1);
+    }
+}
+
+impl<'scope, 'env> Workers<'scope, 'env> {
+    fn new(scope: &'scope Scope<'scope, 'env>, max: usize) -> Self {
+        Self {
+            scope,
+            max,
+            next: 0,
+            running: BTreeMap::new(),
+            finished: mpsc::channel(),
+        }
+    }
+
+    /// Returns when fewer than `max` workers are running.
+    fn wait_for_slot(&mut self, errors: &mut Vec<eyre::Report>) {
+        if self.running.len() >= self.max {
+            let id = self.finished.1.recv().expect("`Workers` holds a sender");
+            let worker = self.running.remove(&id).expect("each worker finishes once");
+            join_worker(errors, worker);
+        }
+    }
+
+    fn spawn(&mut self, host: String, work: impl FnOnce() -> Result<()> + Send + 'scope) {
+        let finished = Finished(self.finished.0.clone(), self.next);
+        let worker = self.scope.spawn(move || {
+            let _finished = finished;
+            work()
+        });
+        self.running.insert(self.next, (host, worker));
+        self.next += 1;
+    }
+
+    fn join(self, errors: &mut Vec<eyre::Report>) {
+        for worker in self.running.into_values() {
+            join_worker(errors, worker);
+        }
+    }
+}
+
 /// Each worker holds an encrypted copy of a secret, so the number of running workers,
 /// not the number of hosts, sets the peak memory.
 fn makeup_with_workers(
@@ -133,11 +190,9 @@ fn makeup_with_workers(
 
     let mut errors = Vec::new();
     thread::scope(|scope| {
-        let mut workers = VecDeque::new();
+        let mut workers = Workers::new(scope, max_workers);
         for (host, missing) in hosts {
-            if workers.len() >= max_workers {
-                join_worker(&mut errors, workers.pop_front().expect("running worker"));
-            }
+            workers.wait_for_slot(&mut errors);
             // Identities may require interactive callbacks and need not be Send.
             // Prepare each host on this thread; workers only encrypt and write.
             let prepared = (|| -> Result<_> {
@@ -158,7 +213,7 @@ fn makeup_with_workers(
             match prepared {
                 Ok((recipient, jobs)) => {
                     let host_id = host.id.clone();
-                    let worker = scope.spawn(move || -> Result<()> {
+                    workers.spawn(host.id, move || {
                         let mut warned_not_post_quantum = false;
                         for (destination, plaintext) in jobs {
                             let encrypted = plaintext.encrypt(iter::once(recipient.as_ref()))?;
@@ -183,7 +238,6 @@ fn makeup_with_workers(
                         }
                         Ok(())
                     });
-                    workers.push_back((host.id, worker));
                 }
                 Err(err) => errors.push(err),
             }
@@ -192,9 +246,7 @@ fn makeup_with_workers(
             plaintexts.cache.is_empty(),
             "plaintexts outlive their hosts"
         );
-        for worker in workers {
-            join_worker(&mut errors, worker);
-        }
+        workers.join(&mut errors);
     });
 
     for err in &errors {
@@ -218,7 +270,45 @@ mod tests {
         path::PathBuf,
         rc::Rc,
         sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
     };
+
+    #[test]
+    fn a_finished_worker_frees_its_slot_while_an_older_one_runs() {
+        let (release, released) = mpsc::channel::<()>();
+        let mut errors = Vec::new();
+        thread::scope(|scope| {
+            let mut workers = Workers::new(scope, 2);
+            workers.spawn("slow".into(), move || {
+                // Fails instead of hanging if `wait_for_slot` waits for this worker.
+                released
+                    .recv_timeout(Duration::from_secs(10))
+                    .wrap_err("not released")
+            });
+            workers.spawn("fast".into(), || Ok(()));
+            workers.wait_for_slot(&mut errors);
+            let running = workers.running.values().map(|(host, _)| host.as_str());
+            assert_eq!(running.collect::<Vec<_>>(), ["slow"]);
+            workers.spawn("next".into(), || Ok(()));
+            release.send(()).unwrap();
+            workers.join(&mut errors);
+        });
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn a_panicking_worker_frees_its_slot() {
+        let mut errors = Vec::new();
+        thread::scope(|scope| {
+            let mut workers = Workers::new(scope, 1);
+            workers.spawn("panics".into(), || panic!("worker panicked"));
+            workers.wait_for_slot(&mut errors);
+            workers.spawn("next".into(), || Ok(()));
+            workers.join(&mut errors);
+        });
+        let errors = errors.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(errors, ["re-encryption worker for panics panicked"]);
+    }
 
     /// Counts how often age asks the identity to decrypt a file.
     struct Counting {

@@ -334,7 +334,10 @@ impl DeployPlan {
 mod tests {
     use std::{collections::BTreeMap, path::PathBuf};
 
-    use crate::profile::{Profile, manifest::DeployPlan};
+    use crate::profile::{
+        Profile,
+        manifest::{BOTH_PHASES, DeployPlan},
+    };
 
     /// Plans the profile without reading files, so that the tests run under Miri isolation.
     fn plan(profile: &Profile) -> DeployPlan {
@@ -343,7 +346,7 @@ mod tests {
             .keys()
             .map(|id| (id.as_str(), PathBuf::from("/nonexistent/host-ciphertext")))
             .collect::<BTreeMap<_, _>>();
-        DeployPlan::build(profile, &ciphertexts).unwrap()
+        DeployPlan::build(profile, &ciphertexts, BOTH_PHASES).unwrap()
     }
 
     fn deploy_error(profile: &Profile) -> String {
