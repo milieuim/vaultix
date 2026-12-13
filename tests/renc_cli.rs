@@ -413,10 +413,31 @@ fn deployment_manifest_uses_host_ciphertext_without_original_sources() {
         .unwrap();
     assert_success(&output);
     let manifest: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(manifest["schemaVersion"], 1);
+    assert_eq!(manifest["schemaVersion"], 2);
+    // Only what activation needs: no cache key inputs, no placeholder table.
+    let mut keys = manifest.as_object().unwrap().keys().collect::<Vec<_>>();
+    keys.sort();
     assert_eq!(
-        manifest["profile"]["secrets"]["first-binding"]["file"],
-        json!(fixture.artifact)
+        keys,
+        [
+            "decryptedMountPoint",
+            "early",
+            "hostKeys",
+            "hostPubkey",
+            "normal",
+            "schemaVersion"
+        ]
+    );
+    assert_eq!(manifest["early"], json!(null));
+    for binding in ["first-binding", "second-binding"] {
+        assert_eq!(
+            manifest["normal"]["values"][binding]["ciphertext"],
+            json!(fixture.artifact)
+        );
+    }
+    assert_eq!(
+        manifest["normal"]["secrets"][1]["install"]["mode"],
+        json!(0o640)
     );
     assert!(!String::from_utf8_lossy(&output.stdout).contains("source.age"));
     let path = fixture.temp.0.join("deployment.json");
@@ -435,13 +456,16 @@ fn deployment_manifest_uses_host_ciphertext_without_original_sources() {
     assert_success(&repeated);
     assert_eq!(repeated.stdout, output.stdout);
     assert!(!fixture.check().status.success());
-    fs::write(&path, r#"{"schemaVersion":999}"#).unwrap();
-    let unsupported = run("check");
-    assert!(!unsupported.status.success());
-    assert!(
-        String::from_utf8_lossy(&unsupported.stderr)
-            .contains("unsupported deployment manifest version 999; expected 1")
-    );
+    // A manifest from an older Vaultix is rejected, even when it is otherwise complete.
+    fs::write(&path, r#"{"schemaVersion":1,"profile":{}}"#).unwrap();
+    for operation in ["check", "deploy"] {
+        let unsupported = run(operation);
+        assert!(!unsupported.status.success());
+        assert!(
+            String::from_utf8_lossy(&unsupported.stderr)
+                .contains("unsupported deployment manifest version 1; expected 2")
+        );
+    }
 }
 
 #[test]

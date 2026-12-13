@@ -1,6 +1,5 @@
 pub mod install;
 pub mod manifest;
-pub mod phase;
 pub mod placeholder;
 pub mod template;
 
@@ -79,9 +78,9 @@ fn default_host_key_type() -> String {
     "age".to_string()
 }
 
+/// The host ciphertext of a secret.
 pub struct CachedSecret<'a> {
     pub binding: &'a str,
-    pub secret: &'a Secret,
     pub ciphertext: PathBuf,
 }
 
@@ -111,7 +110,6 @@ impl Profile {
                 let key = cache_key(&source.ciphertext, &self.settings.host_pubkey);
                 Ok(CachedSecret {
                     binding,
-                    secret,
                     ciphertext: PathBuf::from(&self.settings.cache_in_store).join(key.to_string()),
                 })
             })

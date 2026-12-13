@@ -136,7 +136,7 @@ impl SecBuf<Plain> {
 
     pub fn deploy_to_fs(
         &self,
-        install: &crate::profile::install::Install<'_>,
+        install: &crate::profile::install::Install,
         dst: PathBuf,
     ) -> Result<()> {
         if let Some(parent) = dst.parent() {
@@ -159,7 +159,7 @@ impl SecBuf<Plain> {
 
             file.set_permissions(permissions)?;
 
-            set_owner_group::set_owner_and_group(&file, install.owner, install.group)?;
+            set_owner_group::set_owner_and_group(&file, &install.owner, &install.group)?;
 
             file
         };

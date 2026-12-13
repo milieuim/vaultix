@@ -92,27 +92,56 @@ vaultix -p legacy.json check
 vaultix -p legacy.json plan > manifest.json
 
 python3 - <<'PY'
-import copy
 import json
 from pathlib import Path
 
 work = Path.cwd()
-legacy = json.loads(Path("legacy.json").read_text())
-manifest = json.loads(Path("manifest.json").read_text())
-assert set(manifest) == {"schemaVersion", "profile"}, "unexpected manifest envelope"
-assert manifest["schemaVersion"] == 1, "unexpected manifest version"
+text = Path("manifest.json").read_text()
+manifest = json.loads(text)
+assert set(manifest) == {"schemaVersion", "hostPubkey", "hostKeys", "decryptedMountPoint", "early", "normal"}, \
+    "unexpected manifest envelope"
+assert manifest["schemaVersion"] == 2, "unexpected manifest version"
 artifacts = list((work / "cache" / "test").iterdir())
 assert len(artifacts) == 2 and all(p.is_file() for p in artifacts), "expected two distinct host ciphertexts"
-expected = copy.deepcopy(legacy)
-for name, secret in expected["secrets"].items():
-    resolved = Path(manifest["profile"]["secrets"][name]["file"])
-    assert resolved in artifacts, "plan must resolve to a host ciphertext"
-    secret["file"] = str(resolved)
-assert manifest["profile"]["secrets"]["normal-secret"]["file"] == manifest["profile"]["secrets"]["early-secret"]["file"]
-assert manifest["profile"]["secrets"]["late-only"]["file"] != manifest["profile"]["secrets"]["early-secret"]["file"]
-assert manifest["profile"] == expected, "plan must preserve all metadata and bind host ciphertext"
-assert str(work / "source.age") not in Path("manifest.json").read_text(), "source path leaked into manifest"
+early, normal = manifest["early"], manifest["normal"]
+assert early["link"] == str(work / "decrypted-for-user") and normal["link"] == str(work / "decrypted")
+for phase in (early, normal):
+    for value in phase["values"].values():
+        assert Path(value["ciphertext"]) in artifacts, "plan must resolve to a host ciphertext"
+# The early template reads normal-secret, which only the normal phase installs.
+assert set(early["values"]) == {"early-secret", "normal-secret"}, "wrong early values"
+assert [task["value"] for task in early["secrets"]] == ["early-secret"], "wrong early secrets"
+assert set(normal["values"]) == {"normal-secret", "late-only", "custom-path"}, "wrong normal values"
+assert normal["values"]["normal-secret"]["ciphertext"] == early["values"]["early-secret"]["ciphertext"]
+assert normal["values"]["late-only"]["ciphertext"] != normal["values"]["normal-secret"]["ciphertext"]
+installs = {task["value"]: task["install"] for task in normal["secrets"]}
+assert installs["normal-secret"]["target"] == {"generation": "normal-secret"}, "wrong default target"
+assert installs["normal-secret"]["mode"] == 0o400, "mode must be parsed"
+assert installs["custom-path"]["target"] == {"path": str(work / "elsewhere" / "nested" / "custom-path")}
+for leaked in ["source.age", "cacheInStore", "hostIdentifier", '"placeholder"']:
+    assert leaked not in text, f"{leaked} leaked into the manifest"
 PY
+
+# Variants for the end of this test. Planning needs the original ciphertexts.
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+profile = json.loads(Path("legacy.json").read_text())
+profile["settings"]["hostKeys"] = []
+template = profile["templates"]["normal-template"]
+profile["secrets"] = {"early-secret": profile["secrets"]["early-secret"]}
+profile["placeholder"] = {"early-secret": profile["placeholder"]["early-secret"]}
+profile["templates"] = {}
+profile["beforeUserborn"] = ["early-secret"]
+Path("all-early-legacy.json").write_text(json.dumps(profile))
+
+template["content"] = "literal template\n"
+profile.update(secrets={}, placeholder={}, templates={"normal-template": template}, beforeUserborn=[])
+Path("literal-template-legacy.json").write_text(json.dumps(profile))
+PY
+vaultix -p all-early-legacy.json plan > all-early.json
+vaultix -p literal-template-legacy.json plan > literal-template.json
 
 # All following checks and deployments must use only the manifest and host key.
 rm source.age source-late.age admin.agekey
@@ -185,7 +214,7 @@ assert (metadata.st_uid, metadata.st_gid) == (os.getuid(), os.getgid()), "wrong 
 assert path.read_bytes() == b"manifest integration secret\n", "wrong value at the custom path"
 PY
 # An unrelated normal-phase artifact must not be read or decrypted by --early.
-late_artifact="$(python3 -c 'import json; print(json.load(open("manifest.json"))["profile"]["secrets"]["late-only"]["file"])')"
+late_artifact="$(python3 -c 'import json; print(json.load(open("manifest.json"))["normal"]["values"]["late-only"]["ciphertext"])')"
 mv "$late_artifact" late-artifact.backup
 vaultix -p manifest.json deploy --early
 mv late-artifact.backup "$late_artifact"
@@ -197,25 +226,6 @@ assert_deployment 1 0
 vaultix -p manifest.json deploy --early
 assert_deployment 1 1
 vaultix -p manifest.json check
-
-python3 - <<'PY'
-import json
-from pathlib import Path
-
-manifest = json.loads(Path("manifest.json").read_text())
-profile = manifest["profile"]
-profile["settings"]["hostKeys"] = []
-template = profile["templates"]["normal-template"]
-profile["secrets"] = {"early-secret": profile["secrets"]["early-secret"]}
-profile["placeholder"] = {"early-secret": profile["placeholder"]["early-secret"]}
-profile["templates"] = {}
-profile["beforeUserborn"] = ["early-secret"]
-Path("all-early.json").write_text(json.dumps(manifest))
-
-template["content"] = "literal template\n"
-profile.update(secrets={}, placeholder={}, templates={"normal-template": template}, beforeUserborn=[])
-Path("literal-template.json").write_text(json.dumps(manifest))
-PY
 
 # An empty normal phase must replace the previous generation, hiding its secrets.
 vaultix -p all-early.json deploy
