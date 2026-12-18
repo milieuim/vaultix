@@ -16,8 +16,9 @@ First of all, import the vaultix flake module, and add basic vaultix configs:
 #...
 
 flake-parts.lib.mkFlake { inherit inputs; } (
-  { withSystem, ... }:
+  { ... }:
   {
+    systems = [ "x86_64-linux" "aarch64-linux" ];
 
     # import the flake module
     imports = [ inputs.vaultix.flakeModules.default ];
@@ -30,9 +31,16 @@ flake-parts.lib.mkFlake { inherit inputs; } (
         # cache = "./secrets/cache";             # default, optional
         # defaultSecretDirectory = "./secrets";  # default, optional
         # nodes = self.nixosConfigurations;      # default, optional
-        # extraPackages = [ ];                   # default, optional
-        # pinentryPackage = null;                # default, optional
         identity = "/path/to/age-yubikey-identity-deadbeef.txt";
+      };
+    };
+
+    perSystem = { pkgs, ... }: {
+      vaultix = {
+        # Optional plugin for a YubiKey. The default is [ ].
+        # extraPackages = [ pkgs.age-plugin-yubikey ];
+        # Optional pinentry program. The default is null.
+        # pinentryPackage = pkgs.pinentry-qt;
       };
     };
   });
@@ -108,17 +116,27 @@ A single-line command to update all secrets globally with this option is current
 
 ### extraPackages
 
-+ type: `list of package`
-
-Extra packages to be added to edit/renc's PATH. For example, pkgs.age-plugin-yubikey can be added when using yubikey with edit/renc.
+Set `perSystem.vaultix.extraPackages` to a list of packages to prepend to
+`PATH` for `edit` and `renc`. The default is `[ ]`. For a YubiKey, include
+`pkgs.age-plugin-yubikey` on the system where you run these commands.
 
 ### pinentryPackage
 
-+ type: `null or package`
+Set `perSystem.vaultix.pinentryPackage` to a package to have `edit` and `renc`
+set `PINENTRY_PROGRAM` to its main executable. The default is `null`, which
+leaves the environment variable unchanged.
 
-Which pinentry interface to use. If not `null`, the path to the mainProgram
-as defined in the package’s meta attributes will be set to PINENTRY_PROGRAM
-environment variable picked up by edit/renc command.
+### Migrating flake-level packages
+
+`flake.vaultix.extraPackages` and `flake.vaultix.pinentryPackage` still work
+but emit a deprecation warning when the apps are evaluated. Move each setting
+into `perSystem.vaultix` and use the `pkgs` argument for that system. Keep
+`identity` and `nodes` under `flake.vaultix`.
+
+Each per-system setting overrides its flake-level default independently.
+An explicit `[ ]` clears the inherited package list and `null` disables the
+inherited pinentry setting. The NixOS module's `vaultix.extraPackages` and
+[the pure Nix interface](./pure-nix-config.md) are unchanged.
 
 ### cache
 
@@ -148,12 +166,13 @@ then below two will considered equivalent:
 
 ---
 
-In this way your configuration will looks like:
+The following example uses the same plugin and pinentry program on both systems.
 
 ```nix
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    flake-parts.url = "github:hercules-ci/flake-parts";
     vaultix.url = "github:milieuim/vaultix";
   };
   outputs =
@@ -163,9 +182,17 @@ In this way your configuration will looks like:
       self,
       ...
     }:
-    flake-parts.lib.mkFlake { inherit inputs; } ({ ... }:
+    flake-parts.lib.mkFlake { inherit inputs; } ({ withSystem, ... }:
     {
-      imports = [ inputs.vaultix.flakeModules.default ];
+      imports = [ vaultix.flakeModules.default ];
+      systems = [ "x86_64-linux" "aarch64-linux" ];
+
+      perSystem = { pkgs, ... }: {
+        vaultix = {
+          extraPackages = [ pkgs.age-plugin-yubikey ];
+          pinentryPackage = pkgs.pinentry-qt;
+        };
+      };
 
       flake = {
         vaultix = {
@@ -183,6 +210,7 @@ In this way your configuration will looks like:
                 inherit self; # or inputs
               };
               modules = [
+                vaultix.nixosModules.default
                 ./configuration.nix
               ];
             }
