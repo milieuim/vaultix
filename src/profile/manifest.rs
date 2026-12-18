@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use eyre::{Context, ContextCompat, Result, bail};
+use eyre::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::{HostKey, InsertSet, Profile, install::Install};
@@ -70,21 +70,50 @@ pub struct TemplateTask {
     pub install: Install,
 }
 
+impl PhasePlan {
+    /// Check task references and permissions before activation touches the filesystem.
+    pub fn validate(&self) -> Result<()> {
+        let check_value = |id: &str, install: &Install| -> Result<()> {
+            if !self.values.contains_key(id) {
+                bail!("missing value `{id}` for `{}`", install.name);
+            }
+            Ok(())
+        };
+        for task in &self.secrets {
+            check_value(&task.value, &task.install)?;
+        }
+        for task in &self.templates {
+            for id in task.placeholders.values() {
+                check_value(id, &task.install)?;
+            }
+        }
+        for install in self
+            .secrets
+            .iter()
+            .map(|task| &task.install)
+            .chain(self.templates.iter().map(|task| &task.install))
+        {
+            if install.mode > 0o7777 {
+                bail!("invalid mode {:#o} for `{}`", install.mode, install.name);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl DeployPlan {
-    /// Plans the deployment of a profile in the phases in `phases`, where `true` is the
-    /// early phase. `ciphertexts` maps each secret ID to its host ciphertext. Nothing is
-    /// read, so a missing ciphertext is found only by [`DeployPlan::check`].
+    /// Resolve ciphertexts after collecting the selected phases' template dependencies.
     pub fn build(
         profile: &Profile,
-        ciphertexts: &BTreeMap<&str, PathBuf>,
         phases: &[bool],
+        mut resolve: impl FnMut(&str) -> Result<PathBuf>,
     ) -> Result<Self> {
         let empty = profile.secrets.is_empty() && profile.templates.is_empty();
-        let phase = |early| -> Result<Option<PhasePlan>> {
+        let mut phase = |early| -> Result<Option<PhasePlan>> {
             if !phases.contains(&early) || empty || (early && profile.before_userborn.is_empty()) {
                 return Ok(None);
             }
-            build_phase(profile, early, ciphertexts).map(Some)
+            build_phase(profile, early, &mut resolve).map(Some)
         };
         Ok(Self {
             schema_version: MANIFEST_VERSION,
@@ -99,12 +128,7 @@ impl DeployPlan {
     /// Plans the phases in `phases` of a legacy profile, with the host ciphertexts in
     /// `cacheInStore`. This reads the original ciphertexts to compute the cache keys.
     pub fn from_profile(profile: &Profile, phases: &[bool]) -> Result<Self> {
-        let cached = profile.cached_secrets()?;
-        let ciphertexts = cached
-            .into_iter()
-            .map(|binding| (binding.binding, binding.ciphertext))
-            .collect();
-        Self::build(profile, &ciphertexts, phases)
+        Self::build(profile, phases, profile.ciphertext_resolver())
     }
 
     pub fn phase(&self, early: bool) -> Option<&PhasePlan> {
@@ -119,6 +143,7 @@ impl DeployPlan {
     pub fn check(&self) -> Result<()> {
         validate_version(self.schema_version)?;
         for phase in self.early.iter().chain(&self.normal) {
+            phase.validate()?;
             for (id, value) in &phase.values {
                 if !value.ciphertext.is_file() {
                     bail!(
@@ -135,7 +160,7 @@ impl DeployPlan {
 fn build_phase(
     profile: &Profile,
     early: bool,
-    ciphertexts: &BTreeMap<&str, PathBuf>,
+    resolve: &mut impl FnMut(&str) -> Result<PathBuf>,
 ) -> Result<PhasePlan> {
     let in_phase = |id: &str| profile.before_userborn.iter().any(|item| item == id) == early;
     let link = if early {
@@ -215,13 +240,10 @@ fn build_phase(
         .into_iter()
         .map(|id| {
             let secret = &profile.secrets[id];
-            let ciphertext = ciphertexts
-                .get(id.as_str())
-                .wrap_err_with(|| format!("no host ciphertext for secret `{id}`"))?;
             Ok((
                 id.clone(),
                 Value {
-                    ciphertext: ciphertext.clone(),
+                    ciphertext: resolve(id)?,
                     insert: secret.insert.clone(),
                     clean_placeholder: secret.clean_placeholder,
                 },
@@ -282,8 +304,6 @@ impl ProfileInput {
 
     pub fn deploy(&self, early: bool) -> Result<()> {
         match self {
-            // Like a plan from an older build, an error in the other phase, such as an
-            // invalid mode, does not stop this phase. `plan` checks both phases.
             Self::Legacy(profile) => DeployPlan::from_profile(profile, &[early])?.deploy(early),
             Self::Prepared(plan) => plan.deploy(early),
         }
@@ -339,12 +359,9 @@ mod tests {
     }
 
     fn build_phases(profile: &Profile, phases: &[bool]) -> Result<DeployPlan> {
-        let ciphertexts = profile
-            .secrets
-            .keys()
-            .map(|id| (id.as_str(), PathBuf::from(format!("/cache/{id}"))))
-            .collect();
-        DeployPlan::build(profile, &ciphertexts, phases)
+        DeployPlan::build(profile, phases, |id| {
+            Ok(PathBuf::from(format!("/cache/{id}")))
+        })
     }
 
     #[test]
@@ -462,6 +479,61 @@ mod tests {
         );
         let normal = build(&all_early).unwrap().normal.unwrap();
         assert!(normal.secrets.is_empty() && normal.values.is_empty());
+    }
+
+    #[test]
+    fn empty_early_deploy_does_not_read_normal_sources() {
+        let profile = profile(
+            json!({ "normal": secret("normal", "/normal/normal", "0400") }),
+            json!({}),
+            &[],
+            json!({}),
+        );
+        ProfileInput::Legacy(profile).deploy(true).unwrap();
+    }
+
+    #[test]
+    fn invalid_tasks_fail_before_deployment() {
+        let profile = profile(
+            json!({ "a": secret("a", "/normal/a", "0400") }),
+            json!({ "t": {
+                "name": "t", "content": "literal", "trim": true,
+                "owner": "root", "group": "root", "mode": "0400", "path": "/normal/t"
+            } }),
+            &[],
+            json!({}),
+        );
+        let plan = serde_json::to_value(build(&profile).unwrap()).unwrap();
+        for (path, value, expected) in [
+            ("/normal/secrets/0/value", json!("bad"), "missing value"),
+            (
+                "/normal/templates/0/placeholders",
+                json!({"placeholder": "bad"}),
+                "missing value",
+            ),
+            (
+                "/normal/secrets/0/install/mode",
+                json!(0o10000),
+                "invalid mode",
+            ),
+            (
+                "/normal/templates/0/install/mode",
+                json!(0o10000),
+                "invalid mode",
+            ),
+        ] {
+            let mut invalid = plan.clone();
+            *invalid.pointer_mut(path).unwrap() = value;
+            let input = ProfileInput::parse(&invalid.to_string()).unwrap();
+            input.deploy(true).unwrap();
+            for error in [
+                input.check().unwrap_err(),
+                input.prepare().unwrap_err(),
+                input.deploy(false).unwrap_err(),
+            ] {
+                assert!(error.to_string().contains(expected), "{path}: {error}");
+            }
+        }
     }
 
     #[test]
