@@ -225,6 +225,7 @@ impl DeployPlan {
             }
             return Ok(());
         };
+        phase.validate()?;
         // Load host keys only when this phase has values to decrypt, and before touching
         // the decrypted directories, so that key errors are reported first.
         let host_prv_keys = if phase.values.is_empty() {
@@ -332,7 +333,7 @@ impl DeployPlan {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, path::PathBuf};
+    use std::path::PathBuf;
 
     use crate::profile::{
         Profile,
@@ -341,12 +342,10 @@ mod tests {
 
     /// Plans the profile without reading files, so that the tests run under Miri isolation.
     fn plan(profile: &Profile) -> DeployPlan {
-        let ciphertexts = profile
-            .secrets
-            .keys()
-            .map(|id| (id.as_str(), PathBuf::from("/nonexistent/host-ciphertext")))
-            .collect::<BTreeMap<_, _>>();
-        DeployPlan::build(profile, &ciphertexts, BOTH_PHASES).unwrap()
+        DeployPlan::build(profile, BOTH_PHASES, |_| {
+            Ok(PathBuf::from("/nonexistent/host-ciphertext"))
+        })
+        .unwrap()
     }
 
     fn deploy_error(profile: &Profile) -> String {

@@ -7,8 +7,11 @@ pub fn check(profiles: &[Profile]) -> Result<()> {
     let [profile] = profiles else {
         return Err(eyre!("check must provide one single profile"));
     };
-    for binding in profile.cached_secrets()? {
-        let path = binding.ciphertext;
+    let mut resolve = profile.ciphertext_resolver();
+    let mut ids = profile.secrets.keys().collect::<Vec<_>>();
+    ids.sort_unstable();
+    for id in ids {
+        let path = resolve(id)?;
         debug!("checking in-store path: {}", path.display());
         if !path.exists() {
             return Err(eyre!(
