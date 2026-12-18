@@ -177,6 +177,11 @@ impl Fixture {
             .expect("run vaultix renc")
     }
 
+    fn assert_cache_decrypts(&self) {
+        let ciphertext = fs::read(&self.artifact).unwrap();
+        assert_eq!(decrypt(&ciphertext, &self.host_identity), self.plaintext);
+    }
+
     fn check(&self) -> Output {
         self.command()
             .arg("check")
@@ -375,6 +380,81 @@ fn renc_warns_once_per_host_for_classic_recipient_and_not_for_pq() {
         !pq_logs.contains("not post-quantum"),
         "unexpected PQC warning for PQ host key:\n{pq_logs}"
     );
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn renc_repairs_empty_cache_and_preserves_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    assert_success(&fixture.renc(&fixture.admin_identity));
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    // New files should follow the same umask as an ordinary file in this directory.
+    let reference = fixture.host_cache.join("reference");
+    fs::File::create(&reference).unwrap();
+    assert_eq!(mode(&fixture.artifact), mode(&reference));
+    fs::remove_file(reference).unwrap();
+    let manifest = fixture.command().arg("plan").output().unwrap();
+    assert_success(&manifest);
+    let plan = fixture.temp.0.join("plan.json");
+    fs::write(&plan, manifest.stdout).unwrap();
+    fs::write(&fixture.artifact, b"").unwrap();
+    fs::set_permissions(&fixture.artifact, fs::Permissions::from_mode(0o640)).unwrap();
+    for profile in [&fixture.profile, &plan] {
+        for operation in ["check", "plan"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_vaultix"))
+                .arg("-p")
+                .arg(profile)
+                .arg(operation)
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("invalid"));
+        }
+    }
+    assert_success(&fixture.renc(&fixture.admin_identity));
+    assert_success(&fixture.check());
+    assert_eq!(mode(&fixture.artifact), 0o640);
+    fixture.assert_cache_decrypts();
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn renc_replaces_symlinks_without_writing_through_them() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(&fixture.host_cache).unwrap();
+    let target = fixture.temp.0.join("target");
+    fs::write(&target, b"unchanged").unwrap();
+    std::os::unix::fs::symlink(&target, &fixture.artifact).unwrap();
+    assert!(!fixture.check().status.success());
+    assert!(
+        !fixture
+            .command()
+            .arg("plan")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_success(&fixture.renc(&fixture.admin_identity));
+    assert!(!fixture.artifact.is_symlink());
+    assert_eq!(fs::read(&target).unwrap(), b"unchanged");
+    fixture.assert_cache_decrypts();
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn renc_rejects_a_directory_at_the_cache_path() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(&fixture.host_cache).unwrap();
+    fs::create_dir(&fixture.artifact).unwrap();
+    assert!(!fixture.check().status.success());
+    let output = fixture.renc(&fixture.admin_identity);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("directory"));
+    assert!(fixture.artifact.is_dir());
+    assert_eq!(entries(&fixture.host_cache), vec![fixture.artifact]);
 }
 
 #[test]
