@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::{self, Permissions},
     io::{self, ErrorKind},
     os::unix::fs::PermissionsExt,
@@ -263,17 +264,18 @@ impl Profile {
             return Ok(());
         }
 
-        let host_prv_keys = self.get_host_key_identities()?;
-
-        let if_sec_or_tpl_early =
-            |i: &String| -> bool { self.before_userborn.contains(i) == early };
-
-        let secrets = self
-            .secrets
-            .iter()
-            .filter(|(_, secret)| if_sec_or_tpl_early(&secret.id));
-
-        let templates = self.templates.iter().filter(|i| if_sec_or_tpl_early(i.0));
+        let bindings = match prepared {
+            Some(bindings) => bindings,
+            None => self.cached_secrets()?,
+        };
+        let phase = self.phase_plan(early, bindings)?;
+        // Load host keys only when this phase has values to decrypt, and before touching
+        // the decrypted directories, so that key errors are reported first.
+        let host_prv_keys = if phase.bindings.is_empty() {
+            Vec::new()
+        } else {
+            self.get_host_key_identities()?
+        };
 
         // single execution expect only accept a list of secrets that
         // "for user or not" are the same, which promised by the nixos module.
@@ -293,12 +295,12 @@ impl Profile {
             }
         }
 
-        let bindings = match prepared {
-            Some(bindings) => bindings,
-            None => self.cached_secrets()?,
+        let plain_map = if phase.bindings.is_empty() {
+            HashMap::new()
+        } else {
+            decrypt_bindings(&phase.bindings, &host_prv_keys)
+                .wrap_err("decrypt failed, please delete cache dir and try re-encrypt")?
         };
-        let plain_map = decrypt_bindings(&bindings, &host_prv_keys)
-            .wrap_err("decrypt failed, please delete cache dir and try re-encrypt")?;
 
         let generation_dir = self.init_generation_dir(early)?;
 
@@ -337,10 +339,13 @@ impl Profile {
         }
 
         // deploy general secrets
-        secrets
+        phase
+            .secrets
+            .iter()
+            .copied()
             .map(|(binding, n)| {
                 let plain = plain_map
-                    .get(binding.as_str())
+                    .get(binding)
                     .wrap_err_with(|| eyre!("decrypted content must be found"))?;
 
                 let item = &n as &dyn DeployFactor;
@@ -357,12 +362,12 @@ impl Profile {
             });
         info!("finish secrets deployment");
 
-        if self.templates.is_empty() {
+        if phase.templates.is_empty() {
             info!("no template need to deploy. finished");
         } else {
             info!("start templates deployment");
             // new map with {{ hash }} String as key, content as value
-            let hashstr_content_map: std::collections::HashMap<&str, &Vec<u8>> = plain_map
+            let hashstr_content_map: HashMap<&str, &Vec<u8>> = plain_map
                 .iter()
                 .map(|(k, v)| {
                     self.placeholder
@@ -375,7 +380,10 @@ impl Profile {
                 })
                 .collect();
 
-            templates
+            phase
+                .templates
+                .iter()
+                .copied()
                 .map(|(_, t)| {
                     let mut template = t.content.clone();
                     let hashstrs_of_it = t.parse_hash_str_list().expect("parse template");
@@ -438,7 +446,27 @@ impl Profile {
 
 #[cfg(test)]
 mod tests {
-    use crate::profile::Profile;
+    use std::path::PathBuf;
+
+    use crate::profile::{CachedSecret, Profile};
+
+    /// Deploys the normal phase from in-memory bindings, so that the test does not read
+    /// files and runs under Miri isolation.
+    fn deploy_error(profile: &Profile) -> String {
+        let bindings = profile
+            .secrets
+            .iter()
+            .map(|(binding, secret)| CachedSecret {
+                binding,
+                secret,
+                ciphertext: PathBuf::from("/nonexistent/host-ciphertext"),
+            })
+            .collect();
+        profile
+            .deploy_prepared(false, bindings)
+            .unwrap_err()
+            .to_string()
+    }
 
     fn hybrid_only_profile(host_pubkey: &str) -> Profile {
         serde_json::from_value(serde_json::json!({
@@ -454,14 +482,14 @@ mod tests {
                 }],
                 "cacheInStore": "/nonexistent/cache"
             },
-            "secrets": {},
-            "templates": {
+            "secrets": {
                 "test": {
-                    "name": "test", "content": "test", "trim": false,
+                    "id": "test", "name": "test", "file": "/nonexistent/source.age",
                     "group": "root", "mode": "0400", "owner": "root",
-                    "path": "/run/vaultix/test"
+                    "path": "/run/vaultix/test", "insert": {}, "cleanPlaceholder": false
                 }
             },
+            "templates": {},
             "beforeUserborn": [],
             "placeholder": {}
         }))
@@ -471,7 +499,7 @@ mod tests {
     #[test]
     fn deploy_explains_unsupported_hybrid_public_key() {
         let profile = hybrid_only_profile("ssh-mldsa44-ed25519 AAAA host");
-        let error = profile.deploy(false).unwrap_err().to_string();
+        let error = deploy_error(&profile);
         assert!(error.contains("Unsupported SSH host key type `ssh-mldsa44-ed25519`"));
         assert!(error.contains("Ed25519 or RSA host key"));
         assert!(error.contains("vaultix.settings.hostPubkey"));
@@ -480,7 +508,7 @@ mod tests {
     #[test]
     fn deploy_reports_available_types_when_ed25519_private_key_is_missing() {
         let profile = hybrid_only_profile("ssh-ed25519 AAAA host");
-        let error = profile.deploy(false).unwrap_err().to_string();
+        let error = deploy_error(&profile);
         assert!(error.contains("No usable `ed25519` host private key"));
         assert!(error.contains("vaultix.settings.hostKeys"));
         assert!(error.contains("configured types: [mldsa44-ed25519]"));
@@ -492,7 +520,7 @@ mod tests {
         let profile = hybrid_only_profile(
             "age1tag1qt9zth2grnsy2dpen50lg3vtzheu52fvrvkeed3gc9ne5jyecn0j265s25j",
         );
-        let error = profile.deploy(false).unwrap_err().to_string();
+        let error = deploy_error(&profile);
         assert!(error.contains("No usable `age` host private key"));
         assert!(error.contains("vaultix.settings.hostKeys"));
         assert!(error.contains("configured types: [mldsa44-ed25519]"));
