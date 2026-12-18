@@ -1,20 +1,17 @@
 use std::{
-    collections::HashMap,
     fs::{self, Permissions},
     io::{self, ErrorKind},
-    iter,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     str::FromStr,
 };
 
 use crate::{
-    cmd::renc::CompleteProfile,
     parser::recipient::ssh_host_key_type,
-    profile::{DeployFactor, HostKey, Profile, Secret},
+    profile::{DeployFactor, HostKey, Profile},
     util::{
+        decrypt::decrypt_bindings,
         secbuf::{Plain, SecBuf},
-        secmap::{RencBuilder, RencCtx},
     },
 };
 
@@ -71,13 +68,7 @@ macro_rules! impl_get_settings {
     };
 }
 
-impl_get_settings!([
-    decrypted_mount_point,
-    decrypted_dir,
-    decrypted_dir_for_user,
-    host_identifier,
-    host_pubkey
-]);
+impl_get_settings!([decrypted_mount_point, decrypted_dir, decrypted_dir_for_user]);
 
 impl Profile {
     pub fn get_host_key_identities(&self) -> Result<Vec<Box<dyn Identity>>> {
@@ -261,7 +252,10 @@ impl Profile {
         let if_sec_or_tpl_early =
             |i: &String| -> bool { self.before_userborn.contains(i) == early };
 
-        let secrets = self.secrets.values().filter(|i| if_sec_or_tpl_early(&i.id));
+        let secrets = self
+            .secrets
+            .iter()
+            .filter(|(_, secret)| if_sec_or_tpl_early(&secret.id));
 
         let templates = self.templates.iter().filter(|i| if_sec_or_tpl_early(i.0));
 
@@ -283,29 +277,9 @@ impl Profile {
             }
         }
 
-        let complete = CompleteProfile::from_iter(iter::once(self));
-
-        let ctx = RencCtx::create(&complete)?;
-
-        let plain_map: HashMap<&Secret, Vec<u8>> = RencBuilder::create(&complete)
-            .build_instore()
-            .renced_stored(&ctx, self.settings.cache_in_store.clone().into())
-            .bake_decrypted(host_prv_keys)
-            .wrap_err_with(|| eyre!("decrypt failed, please delete cache dir and try re-encrypt"))
-            .and_then(|i| {
-                i.into_iter()
-                    .map(|(k, v)| {
-                        let ins_set = &k.insert.0;
-                        if !ins_set.is_empty() || k.clean_placeholder {
-                            let mut plain = SecBuf::<Plain>::new(v);
-                            plain.insert(&k.insert, k.clean_placeholder);
-                            Ok((k, plain.inner()))
-                        } else {
-                            Ok((k, v))
-                        }
-                    })
-                    .collect()
-            })?;
+        let bindings = self.cached_secrets()?;
+        let plain_map = decrypt_bindings(&bindings, &host_prv_keys)
+            .wrap_err("decrypt failed, please delete cache dir and try re-encrypt")?;
 
         let generation_dir = self.init_generation_dir(early)?;
 
@@ -345,11 +319,10 @@ impl Profile {
 
         // deploy general secrets
         secrets
-            .map(|n| {
-                let raw_content = plain_map
-                    .get(n)
-                    .wrap_err_with(|| eyre!("decrypted content must found"))?;
-                let plain = SecBuf::<Plain>::new(raw_content.clone());
+            .map(|(binding, n)| {
+                let plain = plain_map
+                    .get(binding.as_str())
+                    .wrap_err_with(|| eyre!("decrypted content must be found"))?;
 
                 let item = &n as &dyn DeployFactor;
                 let dst: PathBuf = generate_dst!(item, self.settings, target_generation_dir);
@@ -374,11 +347,11 @@ impl Profile {
                 .iter()
                 .map(|(k, v)| {
                     self.placeholder
-                        .get_braced_from_id(k.id.as_str())
+                        .get_braced_from_id(&self.secrets[*k].id)
                         .wrap_err_with(|| {
                             eyre!("secrets corresponding to the template placeholder id not found")
                         })
-                        .map(|i| (i, v))
+                        .map(|i| (i, v.inner_ref()))
                         .expect("found secret from placeholder id")
                 })
                 .collect();

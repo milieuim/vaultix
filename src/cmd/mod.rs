@@ -2,7 +2,6 @@ use std::{fs, path::PathBuf};
 
 use eyre::{Context, ContextCompat, eyre};
 use log::info;
-use renc::CompleteProfile;
 use {argh::FromArgs, std::fmt::Debug};
 
 mod check;
@@ -102,11 +101,7 @@ impl Args {
             SubCmd::Renc(RencSubCmd { identity, cache }) => {
                 info!("start re-encrypt secrets");
                 let profile = profile()?;
-                CompleteProfile::from_iter(&profile).renc(
-                    flake_root,
-                    identity.clone(),
-                    cache.into(),
-                )
+                renc::renc(&profile, flake_root, identity.clone(), cache.into())
             }
             SubCmd::Deploy(DeploySubCmd { early }) => {
                 info!("deploying secrets");
@@ -123,7 +118,7 @@ impl Args {
             SubCmd::Check(_) => {
                 info!("start checking");
                 let profile = profile()?;
-                CompleteProfile::from_iter(&profile).check()?;
+                check::check(&profile)?;
                 info!("check complete");
                 Ok(())
             }

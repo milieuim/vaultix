@@ -1,8 +1,10 @@
 pub mod placeholder;
 pub mod template;
 
+use eyre::Result;
+use lib::plan::{HostInput, Sources, cache_key};
 use serde::Deserialize;
-use std::{collections::HashMap, hash::Hash, hash::Hasher};
+use std::{collections::HashMap, fs, path::PathBuf};
 
 pub type SecretSet = HashMap<String, Secret>;
 pub type TemplateSet = HashMap<String, Template>;
@@ -23,18 +25,7 @@ pub struct PlaceHolderSet(pub HashMap<String, String>);
 #[derive(Debug, Deserialize, PartialEq, Clone, Eq)]
 pub struct InsertSet(pub HashMap<String, Insert>);
 
-impl Hash for InsertSet {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        let mut entries: Vec<(&String, &Insert)> = self.0.iter().collect();
-        entries.sort_by_key(|(k, _)| *k);
-
-        for entry in entries {
-            entry.hash(state);
-        }
-    }
-}
-
-#[derive(Debug, Deserialize, Clone, Hash, Eq, PartialEq)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Secret {
     pub id: String,
@@ -48,7 +39,7 @@ pub struct Secret {
     pub clean_placeholder: bool,
 }
 
-#[derive(Debug, Deserialize, Clone, Hash, Eq, PartialEq, Default)]
+#[derive(Debug, Deserialize, Clone, Eq, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Template {
     pub name: String,
@@ -60,7 +51,7 @@ pub struct Template {
     pub path: String,
 }
 
-#[derive(Debug, Deserialize, Clone, Hash, Eq, PartialEq, Default)]
+#[derive(Debug, Deserialize, Clone, Eq, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Insert {
     pub order: u32,
@@ -88,6 +79,46 @@ pub struct HostKey {
 
 fn default_host_key_type() -> String {
     "age".to_string()
+}
+
+pub struct CachedSecret<'a> {
+    pub binding: &'a str,
+    pub secret: &'a Secret,
+    pub ciphertext: PathBuf,
+}
+
+impl Profile {
+    pub fn source_input(&self) -> HostInput<'_> {
+        HostInput {
+            id: &self.settings.host_identifier,
+            recipient: &self.settings.host_pubkey,
+            sources: self
+                .secrets
+                .values()
+                .map(|secret| secret.file.as_str())
+                .collect(),
+        }
+    }
+
+    /// Adapt the legacy profile to explicit host-ciphertext bindings. Source
+    /// bytes are only needed while resolving paths, never as deployment keys.
+    pub fn cached_secrets(&self) -> Result<Vec<CachedSecret<'_>>> {
+        let sources = Sources::read(&[self.source_input()], |path| Ok(fs::read(path)?))?;
+        let mut bindings = self.secrets.iter().collect::<Vec<_>>();
+        bindings.sort_by_key(|(id, _)| *id);
+        bindings
+            .into_iter()
+            .map(|(binding, secret)| {
+                let source = sources.get(sources.id(&secret.file)?)?;
+                let key = cache_key(&source.ciphertext, &self.settings.host_pubkey);
+                Ok(CachedSecret {
+                    binding,
+                    secret,
+                    ciphertext: PathBuf::from(&self.settings.cache_in_store).join(key.to_string()),
+                })
+            })
+            .collect()
+    }
 }
 
 pub trait DeployFactor {
