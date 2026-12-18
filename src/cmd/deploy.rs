@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     parser::recipient::ssh_host_key_type,
-    profile::{DeployFactor, HostKey, Profile},
+    profile::{CachedSecret, DeployFactor, HostKey, Profile},
     util::{
         decrypt::decrypt_bindings,
         secbuf::{Plain, SecBuf},
@@ -238,6 +238,22 @@ impl Profile {
     extract secrets to `/run/vaultix.d/<type>/<num>` and link to `/run/vaultix`
     */
     pub fn deploy(&self, early: bool) -> Result<()> {
+        self.deploy_inner(early, None)
+    }
+
+    pub fn deploy_prepared<'a>(
+        &'a self,
+        early: bool,
+        bindings: Vec<CachedSecret<'a>>,
+    ) -> Result<()> {
+        self.deploy_inner(early, Some(bindings))
+    }
+
+    fn deploy_inner<'a>(
+        &'a self,
+        early: bool,
+        prepared: Option<Vec<CachedSecret<'a>>>,
+    ) -> Result<()> {
         if self.secrets.is_empty() && self.templates.is_empty() {
             info!("nothing needs to deploy. finish");
             return Ok(());
@@ -277,7 +293,10 @@ impl Profile {
             }
         }
 
-        let bindings = self.cached_secrets()?;
+        let bindings = match prepared {
+            Some(bindings) => bindings,
+            None => self.cached_secrets()?,
+        };
         let plain_map = decrypt_bindings(&bindings, &host_prv_keys)
             .wrap_err("decrypt failed, please delete cache dir and try re-encrypt")?;
 

@@ -4,7 +4,7 @@ use eyre::{Context, ContextCompat, eyre};
 use log::info;
 use {argh::FromArgs, std::fmt::Debug};
 
-mod check;
+pub(crate) mod check;
 mod deploy;
 mod edit;
 pub mod renc;
@@ -29,6 +29,7 @@ enum SubCmd {
     Edit(EditSubCmd),
     Check(CheckSubCmd),
     Deploy(DeploySubCmd),
+    Plan(PlanSubCmd),
 }
 
 #[derive(FromArgs, PartialEq, Debug)]
@@ -72,19 +73,24 @@ pub struct DeploySubCmd {
 #[argh(subcommand, name = "check")]
 pub struct CheckSubCmd {}
 
+#[derive(FromArgs, PartialEq, Debug)]
+/// Prepare a deployment manifest without private keys
+#[argh(subcommand, name = "plan")]
+pub struct PlanSubCmd {}
+
 impl Args {
     /// Parse Command Args
     pub fn ayaya(&self) -> eyre::Result<()> {
-        use super::profile::Profile;
+        use super::profile::manifest::ProfileInput;
 
-        let profile = || -> eyre::Result<Vec<Profile>> {
+        let profile = || -> eyre::Result<Vec<ProfileInput>> {
             self.profile
                 .iter()
                 .map(|p| {
                     fs::read_to_string(p)
                         .wrap_err_with(|| eyre!("read file error"))
                         .and_then(|f| {
-                            serde_json::from_str(f.as_str())
+                            ProfileInput::parse(f.as_str())
                                 .wrap_err_with(|| eyre::eyre!("parse profile fail"))
                         })
                 })
@@ -100,7 +106,10 @@ impl Args {
         match &self.app {
             SubCmd::Renc(RencSubCmd { identity, cache }) => {
                 info!("start re-encrypt secrets");
-                let profile = profile()?;
+                let profile = profile()?
+                    .into_iter()
+                    .map(ProfileInput::into_legacy)
+                    .collect::<eyre::Result<Vec<_>>>()?;
                 renc::renc(&profile, flake_root, identity.clone(), cache.into())
             }
             SubCmd::Deploy(DeploySubCmd { early }) => {
@@ -111,6 +120,15 @@ impl Args {
                     .wrap_err_with(|| eyre!("deploy must provide one single profile"))?
                     .deploy(*early)
             }
+            SubCmd::Plan(_) => {
+                log::debug!("preparing deployment manifest");
+                let profile = profile()?;
+                let [profile] = profile.as_slice() else {
+                    return Err(eyre!("plan must provide one single profile"));
+                };
+                serde_json::to_writer(std::io::stdout().lock(), &profile.prepare()?)?;
+                Ok(())
+            }
             SubCmd::Edit(e) => {
                 info!("editing secrets");
                 edit::edit(e.clone())
@@ -118,7 +136,10 @@ impl Args {
             SubCmd::Check(_) => {
                 info!("start checking");
                 let profile = profile()?;
-                check::check(&profile)?;
+                let [profile] = profile.as_slice() else {
+                    return Err(eyre!("check must provide one single profile"));
+                };
+                profile.check()?;
                 info!("check complete");
                 Ok(())
             }
