@@ -59,7 +59,7 @@ in
         type = types.str;
         default = "0400";
         description = ''
-          Permissions mode of the built template in a format understood by chmod.
+          Permissions mode of the built template, in octal, such as `"0400"`.
         '';
       };
       owner = mkOption {

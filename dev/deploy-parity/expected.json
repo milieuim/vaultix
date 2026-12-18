@@ -1,0 +1,156 @@
+{
+ "decrypted": {
+  "link": "$WORK/mount/normal/1"
+ },
+ "decrypted-for-user": {
+  "link": "$WORK/mount/early/1"
+ },
+ "elsewhere": {
+  "mode": "0o751",
+  "type": "directory"
+ },
+ "elsewhere/custom": {
+  "content": "  padded value  \n",
+  "mode": "0o644"
+ },
+ "elsewhere/from-insert": {
+  "content": "x=first y=second z={{ cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc }}\n",
+  "mode": "0o600"
+ },
+ "mount": {
+  "mode": "0o755",
+  "type": "directory"
+ },
+ "mount/early": {
+  "mode": "0o755",
+  "type": "directory"
+ },
+ "mount/early/0": {
+  "mode": "0o751",
+  "type": "directory"
+ },
+ "mount/early/0/cross": {
+  "content": "plain value\n",
+  "mode": "0o600"
+ },
+ "mount/early/0/early-only": {
+  "content": "  padded value  \n",
+  "mode": "0o600"
+ },
+ "mount/early/0/early-template": {
+  "content": "x=plain value\n",
+  "mode": "0o440"
+ },
+ "mount/early/1": {
+  "mode": "0o751",
+  "type": "directory"
+ },
+ "mount/early/1/early-only": {
+  "content": "  padded value  \n",
+  "mode": "0o600"
+ },
+ "mount/early/1/early-template": {
+  "content": "x=plain value\n",
+  "mode": "0o440"
+ },
+ "mount/normal": {
+  "mode": "0o755",
+  "type": "directory"
+ },
+ "mount/normal/0": {
+  "mode": "0o751",
+  "type": "directory"
+ },
+ "mount/normal/0/cleaned": {
+  "content": "x= y= z=\n",
+  "mode": "0o400"
+ },
+ "mount/normal/0/inserted": {
+  "content": "x=first y=second z={{ cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc }}\n",
+  "mode": "0o600"
+ },
+ "mount/normal/0/literal": {
+  "content": "no secrets here\n",
+  "mode": "0o440"
+ },
+ "mount/normal/0/overwrite": {
+  "content": "template wins\n",
+  "mode": "0o440"
+ },
+ "mount/normal/0/plain": {
+  "content": "plain value\n",
+  "mode": "0o400"
+ },
+ "mount/normal/0/same": {
+  "content": "plain value\n",
+  "mode": "0o600"
+ },
+ "mount/normal/0/several": {
+  "content": "a=plain value;b=padded value;a=plain value\n",
+  "mode": "0o440"
+ },
+ "mount/normal/0/sub": {
+  "mode": "0o751",
+  "type": "directory"
+ },
+ "mount/normal/0/sub/dir": {
+  "mode": "0o751",
+  "type": "directory"
+ },
+ "mount/normal/0/sub/dir/nested": {
+  "content": "plain value\n",
+  "mode": "0o640"
+ },
+ "mount/normal/0/untrimmed": {
+  "content": "[  padded value  \n]\n",
+  "mode": "0o440"
+ },
+ "mount/normal/1": {
+  "mode": "0o751",
+  "type": "directory"
+ },
+ "mount/normal/1/cleaned": {
+  "content": "x= y= z=\n",
+  "mode": "0o400"
+ },
+ "mount/normal/1/inserted": {
+  "content": "x=first y=second z={{ cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc }}\n",
+  "mode": "0o600"
+ },
+ "mount/normal/1/literal": {
+  "content": "no secrets here\n",
+  "mode": "0o440"
+ },
+ "mount/normal/1/overwrite": {
+  "content": "template wins\n",
+  "mode": "0o440"
+ },
+ "mount/normal/1/plain": {
+  "content": "plain value\n",
+  "mode": "0o400"
+ },
+ "mount/normal/1/same": {
+  "content": "plain value\n",
+  "mode": "0o600"
+ },
+ "mount/normal/1/several": {
+  "content": "a=plain value;b=padded value;a=plain value\n",
+  "mode": "0o440"
+ },
+ "mount/normal/1/sub": {
+  "mode": "0o751",
+  "type": "directory"
+ },
+ "mount/normal/1/sub/dir": {
+  "mode": "0o751",
+  "type": "directory"
+ },
+ "mount/normal/1/sub/dir/nested": {
+  "content": "plain value\n",
+  "mode": "0o640"
+ },
+ "mount/normal/1/untrimmed": {
+  "content": "[  padded value  \n]\n",
+  "mode": "0o440"
+ }
+}

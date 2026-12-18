@@ -1,3 +1,5 @@
+pub mod plan;
+
 mod parser {
     pub mod permission;
     pub mod template;

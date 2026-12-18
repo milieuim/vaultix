@@ -31,38 +31,35 @@ impl<T> SecBuf<T> {
     pub fn inner_ref(&self) -> &Vec<u8> {
         self.buf.as_ref()
     }
-
-    pub fn hash_with(&self, host_ssh_recip: &str) -> blake3::Hash {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&self.buf);
-        hasher.update(host_ssh_recip.as_bytes());
-        hasher.finalize()
-    }
 }
 
 use eyre::Result;
-impl<T> SecBuf<T> {
-    pub fn buf_ref(&self) -> &Vec<u8> {
-        self.buf.as_ref()
-    }
-}
 
 pub trait Decryptable {
     fn decrypt(&self, ident: &dyn Identity) -> Result<SecBuf<Plain>>;
+}
+
+pub fn decrypt_ciphertext(buffer: &[u8], ident: &dyn Identity) -> Result<SecBuf<Plain>> {
+    decrypt_with_identities(buffer, iter::once(ident))
+}
+
+pub fn decrypt_with_identities<'a>(
+    buffer: &[u8],
+    identities: impl Iterator<Item = &'a dyn Identity>,
+) -> Result<SecBuf<Plain>> {
+    let decryptor = age::Decryptor::new(buffer)?;
+    let mut dec_content = vec![];
+    let mut reader = decryptor.decrypt(identities)?;
+    let bytes_read = reader.read_to_end(&mut dec_content)?;
+    debug!("decrypted secret {} bytes", bytes_read);
+    Ok(SecBuf::new(dec_content))
 }
 
 macro_rules! impl_decryptable {
     ($type:ty) => {
         impl Decryptable for $type {
             fn decrypt(&self, ident: &dyn Identity) -> Result<SecBuf<Plain>> {
-                let buffer = self.buf_ref();
-                let decryptor = age::Decryptor::new(&buffer[..])?;
-
-                let mut dec_content = vec![];
-                let mut reader = decryptor.decrypt(iter::once(ident))?;
-                let bytes_read = reader.read_to_end(&mut dec_content)?;
-                debug!("decrypted secret {} bytes", bytes_read);
-                Ok(SecBuf::new(dec_content))
+                decrypt_ciphertext(self.inner_ref(), ident)
             }
         }
     };
@@ -100,7 +97,6 @@ pub struct Encrypted {
     pub post_quantum: bool,
 }
 
-use eyre::eyre;
 use log::{debug, trace};
 
 use crate::parser::extract_all_hashes;
@@ -111,7 +107,7 @@ use super::set_owner_group;
 impl SecBuf<Plain> {
     /// encrypt with host pub key, ssh key
     pub fn encrypt<'a>(
-        self,
+        &self,
         recips: impl Iterator<Item = &'a (dyn Recipient + Send)>,
     ) -> Result<Encrypted> {
         let classic = std::cell::Cell::new(false);
@@ -124,7 +120,7 @@ impl SecBuf<Plain> {
         let encryptor =
             age::Encryptor::with_recipients(recips.iter().map(|r| r as &dyn Recipient))?;
 
-        let buf = self.buf_ref();
+        let buf = self.inner_ref();
         let mut enc_content = vec![];
 
         let mut writer = encryptor.wrap_output(&mut enc_content)?;
@@ -140,7 +136,7 @@ impl SecBuf<Plain> {
 
     pub fn deploy_to_fs(
         &self,
-        item: impl crate::profile::DeployFactor,
+        install: &crate::profile::install::Install,
         dst: PathBuf,
     ) -> Result<()> {
         if let Some(parent) = dst.parent() {
@@ -152,9 +148,7 @@ impl SecBuf<Plain> {
         }
 
         let mut the_file = {
-            let mode = crate::parser::parse_permissions_str(item.mode())
-                .map_err(|e| eyre!("parse octal permission err: {}", e))?;
-            let permissions = Permissions::from_mode(mode);
+            let permissions = Permissions::from_mode(install.mode);
             trace!("apply file permission: {permissions:?}");
 
             let file = OpenOptions::new()
@@ -165,11 +159,11 @@ impl SecBuf<Plain> {
 
             file.set_permissions(permissions)?;
 
-            set_owner_group::set_owner_and_group(&file, item.owner(), item.group())?;
+            set_owner_group::set_owner_and_group(&file, &install.owner, &install.group)?;
 
             file
         };
-        the_file.write_all(self.buf_ref())?;
+        the_file.write_all(self.inner_ref())?;
         Ok(())
     }
 

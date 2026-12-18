@@ -5,20 +5,14 @@ use std::{
     path::PathBuf,
 };
 
+use crate::parser::{
+    identity::{ParsedIdentity, RawIdentity},
+    recipient::RecipString,
+};
 use crate::util::{
     pqc,
-    secbuf::{AgeEnc, Encrypted, Plain, SecBuf},
-    secmap::{GetSec, SecPath},
+    secbuf::{AgeEnc, Decryptable, Encrypted, Plain, SecBuf},
 };
-use crate::{
-    parser::{
-        identity::{ParsedIdentity, RawIdentity},
-        recipient::RecipString,
-    },
-    util::secmap::InRepo,
-};
-
-use crate::util::secbuf::Decryptable;
 use age::{EncryptError, Recipient};
 use eyre::{Context, ContextCompat, bail, eyre};
 use log::info;
@@ -71,8 +65,7 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
     };
 
     if PathBuf::from(&file).exists() {
-        let buf = SecPath::<String, InRepo>::new(file.clone())
-            .read_buffer()
+        let buf = fs::read(&file)
             .map(SecBuf::<AgeEnc>::from)?
             .decrypt(id_parsed.identity.as_ref())?
             .inner();

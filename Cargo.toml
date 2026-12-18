@@ -19,7 +19,6 @@ age-core = "0.13.0"
 argh = "0.1.13"
 blake3 = "1.8.3"
 console = "0.16.2"
-dashmap = { version = "6.1.0", features = [] }
 edit = "0.1.5"
 eyre = "0.6.12"
 hex = "0.4.3"
@@ -31,10 +30,11 @@ pinentry = "0.8"
 rpassword = "7.4.0"
 serde = "1.0.228"
 serde_json = "1.0.149"
-simple_logger = "5.1.0"
+simple_logger = { version = "5.1.0", features = ["stderr"] }
 strum_macros = "0.27.2"
 subtle = "2.6.1"
 sys-mount = "3.1.0"
+tempfile = "3.27.0"
 
 [profile.release]
 opt-level = "z"
