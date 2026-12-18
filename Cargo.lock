@@ -2278,6 +2278,7 @@ dependencies = [
  "strum_macros",
  "subtle",
  "sys-mount",
+ "tempfile",
 ]
 
 [[package]]

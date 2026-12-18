@@ -34,6 +34,7 @@ simple_logger = { version = "5.1.0", features = ["stderr"] }
 strum_macros = "0.27.2"
 subtle = "2.6.1"
 sys-mount = "3.1.0"
+tempfile = "3.27.0"
 
 [profile.release]
 opt-level = "z"

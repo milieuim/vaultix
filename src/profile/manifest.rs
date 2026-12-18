@@ -13,7 +13,7 @@ use eyre::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::{HostKey, InsertSet, Profile, install::Install};
-use crate::parser::extract_all_hashes;
+use crate::{parser::extract_all_hashes, util::cache::is_usable_cache_file};
 
 pub const MANIFEST_VERSION: u32 = 2;
 
@@ -139,15 +139,15 @@ impl DeployPlan {
         }
     }
 
-    /// Checks that every host ciphertext exists.
+    /// Checks that every host ciphertext is a nonempty regular file.
     pub fn check(&self) -> Result<()> {
         validate_version(self.schema_version)?;
         for phase in self.early.iter().chain(&self.normal) {
             phase.validate()?;
             for (id, value) in &phase.values {
-                if !value.ciphertext.is_file() {
+                if !is_usable_cache_file(&value.ciphertext)? {
                     bail!(
-                        "host ciphertext missing for {id}: {}; run renc and add the cache to git",
+                        "host ciphertext missing or invalid for {id}: {}; run renc and add the cache to git",
                         value.ciphertext.display()
                     );
                 }

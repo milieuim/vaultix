@@ -1,7 +1,5 @@
 use std::{
     collections::BTreeMap,
-    fs,
-    io::Write,
     iter,
     num::NonZeroUsize,
     path::Path,
@@ -10,13 +8,14 @@ use std::{
 };
 
 use age::{Identity, Recipient};
-use eyre::{Context, ContextCompat, Result, eyre};
+use eyre::{Context, Result, eyre};
 use lib::plan::{RencPlan, SourceId, Sources};
 use log::{debug, error, info};
 
 use crate::{
     parser::recipient::RecipString,
     util::{
+        cache::{is_usable_cache_file, write_cache},
         pqc,
         secbuf::{Plain, SecBuf, decrypt_ciphertext},
     },
@@ -162,20 +161,20 @@ fn makeup_with_workers(
     debug!("total {} host(s) in plan", plan.hosts.len());
 
     // Find the missing caches first, so that each plaintext can be dropped after its last use.
-    let hosts = plan
-        .hosts
-        .into_iter()
-        .filter_map(|host| {
-            let directory = cache.join(&host.id);
-            let missing = host
-                .jobs
-                .iter()
-                .filter(|job| !directory.join(&job.cache_key).exists())
-                .map(|job| (directory.join(&job.cache_key), job.source))
-                .collect::<Vec<_>>();
-            (!missing.is_empty()).then_some((host, missing))
-        })
-        .collect::<Vec<_>>();
+    let mut hosts = Vec::new();
+    for host in plan.hosts {
+        let directory = cache.join(&host.id);
+        let mut missing = Vec::new();
+        for job in &host.jobs {
+            let destination = directory.join(&job.cache_key);
+            if !is_usable_cache_file(&destination)? {
+                missing.push((destination, job.source));
+            }
+        }
+        if !missing.is_empty() {
+            hosts.push((host, missing));
+        }
+    }
     let mut plaintexts = Plaintexts {
         sources,
         identity: ident.as_ref(),
@@ -224,14 +223,7 @@ fn makeup_with_workers(
                                     "The cache of host `{host_id}`"
                                 ));
                             }
-                            let parent =
-                                destination.parent().wrap_err("cache file has no parent")?;
-                            fs::create_dir_all(parent)
-                                .wrap_err("create host cache directory failed")?;
-                            let mut file = fs::File::create(&destination).wrap_err_with(|| {
-                                format!("create {} failed", destination.display())
-                            })?;
-                            file.write_all(encrypted.ciphertext.inner_ref())
+                            write_cache(&destination, encrypted.ciphertext.inner_ref())
                                 .wrap_err_with(|| {
                                     format!("write {} failed", destination.display())
                                 })?;
@@ -267,6 +259,7 @@ mod tests {
     use lib::plan::HostInput;
     use std::{
         cell::Cell,
+        fs,
         path::PathBuf,
         rc::Rc,
         sync::atomic::{AtomicUsize, Ordering},

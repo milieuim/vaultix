@@ -4,6 +4,7 @@ use simple_logger::SimpleLogger;
 
 mod cmd;
 mod util {
+    pub mod cache;
     pub mod callback;
     pub mod decrypt;
     pub mod makeup;

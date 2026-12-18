@@ -87,6 +87,26 @@ profile["placeholder"]["custom-path"] = "{{ " + hashlib.sha256(b"custom-path").h
 (work / "legacy.json").write_text(json.dumps(profile))
 PY
 
+# Let the first write succeed partially, then fail with EFBIG. The normal run
+# below must be able to retry without finding a truncated cache entry.
+python3 - <<'PY'
+import resource
+import signal
+import subprocess
+from pathlib import Path
+
+work = Path.cwd()
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+resource.setrlimit(resource.RLIMIT_FSIZE, (32, limits[1]))
+result = subprocess.run(
+    ["vaultix", "-p", "legacy.json", "renc", "-i", work / "admin.agekey", "-c", work / "cache"],
+    capture_output=True, check=False, restore_signals=False,
+)
+resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+assert result.returncode > 0 and b"write " in result.stderr, result.stderr
+assert not list((work / "cache/test").iterdir()), "failed write left cache files behind"
+PY
 vaultix -p legacy.json renc -i "$PWD/admin.agekey" -c "$PWD/cache"
 vaultix -p legacy.json check
 vaultix -p legacy.json plan > manifest.json
