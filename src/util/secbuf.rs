@@ -111,7 +111,7 @@ use super::set_owner_group;
 impl SecBuf<Plain> {
     /// encrypt with host pub key, ssh key
     pub fn encrypt<'a>(
-        self,
+        &self,
         recips: impl Iterator<Item = &'a (dyn Recipient + Send)>,
     ) -> Result<Encrypted> {
         let classic = std::cell::Cell::new(false);
