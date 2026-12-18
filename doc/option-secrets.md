@@ -48,6 +48,8 @@ If you still set the path to directory to `/run/vaultix` (default value of [decr
 
 UNIX file permission, octal representation.
 
+Vaultix checks the mode when it builds the system. A mode that is not octal, such as `u=r`, fails the build.
+
 
 ## insert
 

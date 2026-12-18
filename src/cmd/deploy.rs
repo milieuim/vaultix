@@ -9,7 +9,7 @@ use std::{
 
 use crate::{
     parser::recipient::ssh_host_key_type,
-    profile::{CachedSecret, DeployFactor, HostKey, Profile},
+    profile::{CachedSecret, HostKey, Profile},
     util::{
         decrypt::decrypt_bindings,
         secbuf::{Plain, SecBuf},
@@ -315,45 +315,18 @@ impl Profile {
             generation_dir
         };
 
-        macro_rules! generate_dst {
-            ($obj:expr, $settings:expr, $target_extract_dir:expr) => {{
-                let default_path = {
-                    let mut p: PathBuf = PathBuf::from(symlink_dst);
-                    p.push($obj.name());
-                    p
-                };
-                if *$obj.path() == default_path {
-                    let mut ret = $target_extract_dir.clone();
-                    ret.push($obj.name());
-                    ret
-                } else {
-                    if PathBuf::from($obj.path()).starts_with(&default_path) {
-                        log::warn!(
-                            "extraction inside the decrypted directory detected. recommend specify `name` instead of `path`."
-                        );
-                    }
-                    info!("specified decrypt path detected");
-                    $obj.path().into()
-                }
-            }};
-        }
-
         // deploy general secrets
         phase
             .secrets
             .iter()
-            .copied()
-            .map(|(binding, n)| {
+            .map(|task| {
                 let plain = plain_map
-                    .get(binding)
+                    .get(task.id)
                     .wrap_err_with(|| eyre!("decrypted content must be found"))?;
 
-                let item = &n as &dyn DeployFactor;
-                let dst: PathBuf = generate_dst!(item, self.settings, target_generation_dir);
-
-                info!("secret {} -> {}", item.name(), dst.display(),);
-
-                plain.deploy_to_fs(n, dst)
+                let dst = task.install.destination(&target_generation_dir);
+                info!("secret {} -> {}", task.install.name, dst.display());
+                plain.deploy_to_fs(&task.install, dst)
             })
             .for_each(|res| {
                 if let Err(e) = res {
@@ -383,8 +356,8 @@ impl Profile {
             phase
                 .templates
                 .iter()
-                .copied()
-                .map(|(_, t)| {
+                .map(|task| {
+                    let t = task.item;
                     let mut template = t.content.clone();
                     let hashstrs_of_it = t.parse_hash_str_list().expect("parse template");
 
@@ -414,12 +387,9 @@ impl Profile {
                             template = template.replace(k, insertial);
                         });
 
-                    let item = &t as &dyn DeployFactor;
-
-                    let dst = generate_dst!(item, self.settings, target_generation_dir);
-
-                    info!("template {} -> {}", item.name(), dst.display(),);
-                    SecBuf::<Plain>::new(template.into_bytes()).deploy_to_fs(t, dst)
+                    let dst = task.install.destination(&target_generation_dir);
+                    info!("template {} -> {}", task.install.name, dst.display());
+                    SecBuf::<Plain>::new(template.into_bytes()).deploy_to_fs(&task.install, dst)
                 })
                 .for_each(|res| {
                     if let Err(e) = res {

@@ -78,7 +78,7 @@ in
         type = types.str;
         default = "0400";
         description = ''
-          Permissions mode of the decrypted secret in a format understood by chmod.
+          Permissions mode of the decrypted secret, in octal, such as `"0400"`.
         '';
       };
       owner = mkOption {

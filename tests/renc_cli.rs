@@ -485,3 +485,24 @@ fn renc_keeps_both_recipient_generations_for_the_same_host() {
     assert_eq!(fs::read(&next_artifact).unwrap(), second);
     assert_eq!(entries(&fixture.host_cache).len(), 2);
 }
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn plan_rejects_an_invalid_mode_before_activation() {
+    let fixture = Fixture::new();
+    assert_success(&fixture.renc(&fixture.admin_identity));
+    let mut profile: serde_json::Value =
+        serde_json::from_slice(&fs::read(&fixture.profile).unwrap()).unwrap();
+    profile["secrets"]["second-binding"]["mode"] = json!("u=r");
+    fs::write(&fixture.profile, serde_json::to_vec(&profile).unwrap()).unwrap();
+
+    let output = fixture.command().arg("plan").output().unwrap();
+    assert!(!output.status.success(), "plan accepted an invalid mode");
+    assert!(output.stdout.is_empty(), "plan wrote a partial manifest");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot install secret `second-binding`"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("invalid mode `u=r`"), "{stderr}");
+}

@@ -97,7 +97,6 @@ pub struct Encrypted {
     pub post_quantum: bool,
 }
 
-use eyre::eyre;
 use log::{debug, trace};
 
 use crate::parser::extract_all_hashes;
@@ -137,7 +136,7 @@ impl SecBuf<Plain> {
 
     pub fn deploy_to_fs(
         &self,
-        item: impl crate::profile::DeployFactor,
+        install: &crate::profile::install::Install<'_>,
         dst: PathBuf,
     ) -> Result<()> {
         if let Some(parent) = dst.parent() {
@@ -149,9 +148,7 @@ impl SecBuf<Plain> {
         }
 
         let mut the_file = {
-            let mode = crate::parser::parse_permissions_str(item.mode())
-                .map_err(|e| eyre!("parse octal permission err: {}", e))?;
-            let permissions = Permissions::from_mode(mode);
+            let permissions = Permissions::from_mode(install.mode);
             trace!("apply file permission: {permissions:?}");
 
             let file = OpenOptions::new()
@@ -162,7 +159,7 @@ impl SecBuf<Plain> {
 
             file.set_permissions(permissions)?;
 
-            set_owner_group::set_owner_and_group(&file, item.owner(), item.group())?;
+            set_owner_group::set_owner_and_group(&file, install.owner, install.group)?;
 
             file
         };

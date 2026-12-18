@@ -49,6 +49,10 @@ impl DeploymentManifest {
 
     pub fn check(&self) -> Result<()> {
         validate_version(self.schema_version)?;
+        // Plan both phases, so that an invalid mode fails the build and not the activation.
+        for early in [true, false] {
+            self.profile.phase_plan(early, Vec::new())?;
+        }
         for binding in self.bindings() {
             if !binding.ciphertext.is_file() {
                 bail!(
