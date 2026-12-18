@@ -25,6 +25,8 @@
     in
     {
       checks = {
+        flake-module-packages = import ./flake-module-packages.nix { inherit inputs self pkgs; };
+
         # Audit dependencies
         crate-audit = craneLib.cargoAudit {
           inherit src cargoVendorDir;

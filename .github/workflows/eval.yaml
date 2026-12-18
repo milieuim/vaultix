@@ -25,6 +25,9 @@ jobs:
       - name: Flake Check
         uses: DeterminateSystems/flake-checker-action@main
 
+      - name: Test flake module packages
+        run: nix build --no-link --option allow-import-from-derivation false .#checks.x86_64-linux.flake-module-packages
+
       - name: Build Vaultix
         run: |
           nix build .
