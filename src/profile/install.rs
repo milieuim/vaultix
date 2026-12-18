@@ -19,29 +19,31 @@ pub struct InstallSpec {
 }
 
 /// Where a file is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target<'a> {
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum Target {
     /// This path relative to the new generation directory. The directory of the phase,
     /// such as `/run/vaultix`, links to that generation.
-    Generation(&'a Path),
+    Generation(PathBuf),
     /// This path, which the user set with `path`.
-    Path(&'a Path),
+    Path(PathBuf),
 }
 
 /// An installation step, checked before anything is decrypted or written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Install<'a> {
-    pub name: &'a str,
-    pub target: Target<'a>,
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Install {
+    pub name: String,
+    pub target: Target,
     pub mode: u32,
-    pub owner: &'a str,
-    pub group: &'a str,
+    pub owner: String,
+    pub group: String,
 }
 
 impl InstallSpec {
     /// `phase_dir` is the directory that links to the generation of the phase.
     /// Users and groups are looked up only when the file is written.
-    pub fn plan(&self, phase_dir: &Path) -> Result<Install<'_>> {
+    pub fn plan(&self, phase_dir: &Path) -> Result<Install> {
         let mode = parse_permissions_str(&self.mode).wrap_err_with(|| {
             format!(
                 "invalid mode `{}`: use an octal mode such as `0400`",
@@ -52,7 +54,7 @@ impl InstallSpec {
         let default_path = phase_dir.join(&self.name);
         let path = Path::new(&self.path);
         let target = if path == default_path {
-            Target::Generation(Path::new(&self.name))
+            Target::Generation(PathBuf::from(&self.name))
         } else {
             if path.starts_with(&default_path) {
                 warn!(
@@ -60,23 +62,23 @@ impl InstallSpec {
                     self.path
                 );
             }
-            Target::Path(path)
+            Target::Path(path.to_path_buf())
         };
         Ok(Install {
-            name: &self.name,
+            name: self.name.clone(),
             target,
             mode,
-            owner: &self.owner,
-            group: &self.group,
+            owner: self.owner.clone(),
+            group: self.group.clone(),
         })
     }
 }
 
-impl Install<'_> {
+impl Install {
     pub fn destination(&self, generation_dir: &Path) -> PathBuf {
-        match self.target {
+        match &self.target {
             Target::Generation(path) => generation_dir.join(path),
-            Target::Path(path) => path.to_path_buf(),
+            Target::Path(path) => path.clone(),
         }
     }
 }
@@ -105,10 +107,10 @@ mod tests {
         ] {
             let spec = spec(name, path, "0640");
             let install = spec.plan(Path::new("/run/vaultix")).unwrap();
-            assert_eq!(install.target, Target::Generation(Path::new(name)));
+            assert_eq!(install.target, Target::Generation(PathBuf::from(name)));
             assert_eq!(install.destination(generation), generation.join(name));
             assert_eq!(install.mode, 0o640);
-            assert_eq!((install.owner, install.group), ("alice", "users"));
+            assert_eq!((&*install.owner, &*install.group), ("alice", "users"));
         }
     }
 
@@ -123,7 +125,7 @@ mod tests {
         ] {
             let spec = spec("token", path, "400");
             let install = spec.plan(Path::new("/run/vaultix")).unwrap();
-            assert_eq!(install.target, Target::Path(Path::new(path)));
+            assert_eq!(install.target, Target::Path(PathBuf::from(path)));
             assert_eq!(install.destination(generation), Path::new(path));
             assert_eq!(install.mode, 0o400);
         }

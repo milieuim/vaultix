@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     fs::{self, Permissions},
     io::{self, ErrorKind},
     os::unix::fs::PermissionsExt,
@@ -9,9 +8,9 @@ use std::{
 
 use crate::{
     parser::recipient::ssh_host_key_type,
-    profile::{CachedSecret, HostKey, Profile},
+    profile::{HostKey, manifest::DeployPlan},
     util::{
-        decrypt::decrypt_bindings,
+        decrypt::decrypt_values,
         secbuf::{Plain, SecBuf},
     },
 };
@@ -19,8 +18,6 @@ use crate::{
 use crate::util::callback::UiCallbacks;
 use age::{Identity, IdentityFile};
 use eyre::{Context, ContextCompat, Result, bail, eyre};
-use hex::decode;
-use lib::extract_all_hashes;
 use log::{debug, error, info};
 use sys_mount::{Mount, MountFlags, SupportedFilesystems};
 
@@ -57,30 +54,15 @@ impl HostKey {
     }
 }
 
-macro_rules! impl_get_settings {
-    ([ $($field:ident),+ $(,)? ]) => {
-        impl Profile {
-            $(
-                pub fn $field(&self) -> &str {
-                    self.settings.$field.as_str()
-                }
-            )+
-        }
-    };
-}
-
-impl_get_settings!([decrypted_mount_point, decrypted_dir, decrypted_dir_for_user]);
-
-impl Profile {
+impl DeployPlan {
     pub fn get_host_key_identities(&self) -> Result<Vec<Box<dyn Identity>>> {
-        let maybe_ssh_type = ssh_host_key_type(&self.settings.host_pubkey)?;
+        let maybe_ssh_type = ssh_host_key_type(&self.host_pubkey)?;
 
         let ret = match maybe_ssh_type {
             Some(ssh_key_type) => {
                 debug!("determined host ssh key type: {}", ssh_key_type);
 
                 let keys: Vec<Box<dyn Identity>> = self
-                    .settings
                     .host_keys
                     .iter()
                     .filter(|k| k.r#type == ssh_key_type)
@@ -99,7 +81,6 @@ impl Profile {
 
                 if keys.is_empty() {
                     let configured_types = self
-                        .settings
                         .host_keys
                         .iter()
                         .map(|key| key.r#type.as_str())
@@ -118,7 +99,6 @@ impl Profile {
                 debug!("host key is not SSH; looking for age host private key");
 
                 let keys: Vec<Box<dyn Identity>> = self
-                    .settings
                     .host_keys
                     .iter()
                     .filter(|k| k.r#type == "age")
@@ -137,7 +117,6 @@ impl Profile {
 
                 if keys.is_empty() {
                     let configured_types = self
-                        .settings
                         .host_keys
                         .iter()
                         .map(|key| key.r#type.as_str())
@@ -162,12 +141,12 @@ impl Profile {
 
         let dir_contains_gen = {
             let infix = if early { "early" } else { "normal" };
-            let mut ret = PathBuf::from_str(self.decrypted_mount_point())?;
+            let mut ret = PathBuf::from_str(self.decrypted_mount_point.as_str())?;
             ret.push(infix);
             ret
         };
 
-        let res = match fs::read_dir(self.decrypted_mount_point()) {
+        let res = match fs::read_dir(self.decrypted_mount_point.as_str()) {
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let support_ramfs =
                     SupportedFilesystems::new().map(|fss| fss.is_supported("ramfs"));
@@ -177,12 +156,12 @@ impl Profile {
                     error!("{err}");
                     eyre::bail!(err);
                 }
-                let path = self.decrypted_mount_point();
+                let path = self.decrypted_mount_point.as_str();
                 info!("creating mount point {path}");
                 fs::create_dir_all(path).wrap_err_with(|| {
                     format!(
                         "creating decrypted mountpoint: {:?}",
-                        self.decrypted_mount_point()
+                        self.decrypted_mount_point.as_str()
                     )
                 })?;
                 Mount::builder()
@@ -190,7 +169,7 @@ impl Profile {
                     .flags(MountFlags::NOSUID)
                     .data("relatime")
                     .data("mode=751")
-                    .mount(String::default(), self.decrypted_mount_point())
+                    .mount(String::default(), self.decrypted_mount_point.as_str())
                     .map(|_| ()) // not needed.
                     .wrap_err(eyre!("mount tmpfs error"))
             }
@@ -235,56 +214,27 @@ impl Profile {
             dir_for_gen
         })
     }
-    /**
-    extract secrets to `/run/vaultix.d/<type>/<num>` and link to `/run/vaultix`
-    */
+    /// Extracts the secrets of a phase to `<decryptedMountPoint>/<phase>/<generation>`, and
+    /// links the directory of the phase, such as `/run/vaultix`, to that generation.
     pub fn deploy(&self, early: bool) -> Result<()> {
-        self.deploy_inner(early, None)
-    }
-
-    pub fn deploy_prepared<'a>(
-        &'a self,
-        early: bool,
-        bindings: Vec<CachedSecret<'a>>,
-    ) -> Result<()> {
-        self.deploy_inner(early, Some(bindings))
-    }
-
-    fn deploy_inner<'a>(
-        &'a self,
-        early: bool,
-        prepared: Option<Vec<CachedSecret<'a>>>,
-    ) -> Result<()> {
-        if self.secrets.is_empty() && self.templates.is_empty() {
-            info!("nothing needs to deploy. finish");
+        let Some(phase) = self.phase(early) else {
+            if early {
+                info!("nothing needs to deploy before userborn. finish");
+            } else {
+                info!("nothing needs to deploy. finish");
+            }
             return Ok(());
-        }
-        if self.before_userborn.is_empty() && early {
-            info!("nothing needs to deploy before userborn. finish");
-            return Ok(());
-        }
-
-        let bindings = match prepared {
-            Some(bindings) => bindings,
-            None => self.cached_secrets()?,
         };
-        let phase = self.phase_plan(early, bindings)?;
+        phase.validate()?;
         // Load host keys only when this phase has values to decrypt, and before touching
         // the decrypted directories, so that key errors are reported first.
-        let host_prv_keys = if phase.bindings.is_empty() {
+        let host_prv_keys = if phase.values.is_empty() {
             Vec::new()
         } else {
             self.get_host_key_identities()?
         };
 
-        // single execution expect only accept a list of secrets that
-        // "for user or not" are the same, which promised by the nixos module.
-        let symlink_dst = if early {
-            self.decrypted_dir_for_user()
-        } else {
-            self.decrypted_dir()
-        };
-
+        let symlink_dst = phase.link.as_str();
         match fs::symlink_metadata(symlink_dst) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             e @ Err(_) => e.map(|_| ())?,
@@ -295,12 +245,8 @@ impl Profile {
             }
         }
 
-        let plain_map = if phase.bindings.is_empty() {
-            HashMap::new()
-        } else {
-            decrypt_bindings(&phase.bindings, &host_prv_keys)
-                .wrap_err("decrypt failed, please delete cache dir and try re-encrypt")?
-        };
+        let plain_map = decrypt_values(&phase.values, &host_prv_keys)
+            .wrap_err("decrypt failed, please delete cache dir and try re-encrypt")?;
 
         let generation_dir = self.init_generation_dir(early)?;
 
@@ -315,15 +261,18 @@ impl Profile {
             generation_dir
         };
 
+        let plaintext = |id: &str| {
+            plain_map
+                .get(id)
+                .wrap_err_with(|| eyre!("decrypted content of {id} must be found"))
+        };
+
         // deploy general secrets
         phase
             .secrets
             .iter()
             .map(|task| {
-                let plain = plain_map
-                    .get(task.id)
-                    .wrap_err_with(|| eyre!("decrypted content must be found"))?;
-
+                let plain = plaintext(&task.value)?;
                 let dst = task.install.destination(&target_generation_dir);
                 info!("secret {} -> {}", task.install.name, dst.display());
                 plain.deploy_to_fs(&task.install, dst)
@@ -339,53 +288,21 @@ impl Profile {
             info!("no template need to deploy. finished");
         } else {
             info!("start templates deployment");
-            // new map with {{ hash }} String as key, content as value
-            let hashstr_content_map: HashMap<&str, &Vec<u8>> = plain_map
-                .iter()
-                .map(|(k, v)| {
-                    self.placeholder
-                        .get_braced_from_id(&self.secrets[*k].id)
-                        .wrap_err_with(|| {
-                            eyre!("secrets corresponding to the template placeholder id not found")
-                        })
-                        .map(|i| (i, v.inner_ref()))
-                        .expect("found secret from placeholder id")
-                })
-                .collect();
-
             phase
                 .templates
                 .iter()
                 .map(|task| {
-                    let t = task.item;
-                    let mut template = t.content.clone();
-                    let hashstrs_of_it = t.parse_hash_str_list().expect("parse template");
-
-                    let trim_the_insertial = t.trim;
-
-                    hashstr_content_map
-                        .iter()
-                        .filter(|(k, _)| {
-                            let mut v = Vec::new();
-                            extract_all_hashes(k, &mut v);
-                            hashstrs_of_it
-                                // promised by nixos module
-                                .contains(&decode(v.first().expect("only one")).expect("decoded"))
-                        })
-                        .for_each(|(k, v)| {
-                            // render and insert
-                            log::trace!("template before process: {template}");
-
-                            let raw_composed_insertial = String::from_utf8_lossy(v).to_string();
-
-                            let insertial = if trim_the_insertial {
-                                raw_composed_insertial.trim()
-                            } else {
-                                raw_composed_insertial.as_str()
-                            };
-
-                            template = template.replace(k, insertial);
-                        });
+                    let mut template = task.content.clone();
+                    for (placeholder, value) in &task.placeholders {
+                        log::trace!("template before process: {template}");
+                        let inserted = String::from_utf8_lossy(plaintext(value)?.inner_ref());
+                        let inserted = if task.trim {
+                            inserted.trim()
+                        } else {
+                            &inserted
+                        };
+                        template = template.replace(placeholder.as_str(), inserted);
+                    }
 
                     let dst = task.install.destination(&target_generation_dir);
                     info!("template {} -> {}", task.install.name, dst.display());
@@ -418,24 +335,21 @@ impl Profile {
 mod tests {
     use std::path::PathBuf;
 
-    use crate::profile::{CachedSecret, Profile};
+    use crate::profile::{
+        Profile,
+        manifest::{BOTH_PHASES, DeployPlan},
+    };
 
-    /// Deploys the normal phase from in-memory bindings, so that the test does not read
-    /// files and runs under Miri isolation.
+    /// Plans the profile without reading files, so that the tests run under Miri isolation.
+    fn plan(profile: &Profile) -> DeployPlan {
+        DeployPlan::build(profile, BOTH_PHASES, |_| {
+            Ok(PathBuf::from("/nonexistent/host-ciphertext"))
+        })
+        .unwrap()
+    }
+
     fn deploy_error(profile: &Profile) -> String {
-        let bindings = profile
-            .secrets
-            .iter()
-            .map(|(binding, secret)| CachedSecret {
-                binding,
-                secret,
-                ciphertext: PathBuf::from("/nonexistent/host-ciphertext"),
-            })
-            .collect();
-        profile
-            .deploy_prepared(false, bindings)
-            .unwrap_err()
-            .to_string()
+        plan(profile).deploy(false).unwrap_err().to_string()
     }
 
     fn hybrid_only_profile(host_pubkey: &str) -> Profile {
@@ -535,7 +449,7 @@ mod tests {
         }))
         .unwrap();
 
-        let identities = profile.get_host_key_identities().unwrap();
+        let identities = plan(&profile).get_host_key_identities().unwrap();
         assert_eq!(identities.len(), 1);
 
         let _ = std::fs::remove_dir_all(temp_dir);

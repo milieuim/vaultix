@@ -1,51 +1,55 @@
-use std::{collections::HashMap, fs, path::Path, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    path::Path,
+    rc::Rc,
+};
 
 use age::Identity;
 use eyre::{Context, Result};
 
 use super::secbuf::{Plain, SecBuf, decrypt_with_identities};
-use crate::profile::CachedSecret;
+use crate::profile::manifest::Value;
 
-/// Decrypt each host artifact once. Bindings with transformations get a private
-/// buffer; unmodified bindings share the original plaintext on this thread.
-pub fn decrypt_bindings<'a>(
-    bindings: &[CachedSecret<'a>],
+/// Decrypts each host ciphertext once. Values with transformations get a private
+/// buffer; unmodified values share the original plaintext on this thread.
+pub fn decrypt_values<'a>(
+    values: &'a BTreeMap<String, Value>,
     identities: &[Box<dyn Identity>],
-) -> Result<HashMap<&'a str, Rc<SecBuf<Plain>>>> {
+) -> Result<BTreeMap<&'a str, Rc<SecBuf<Plain>>>> {
     let mut sources = HashMap::<&Path, Rc<SecBuf<Plain>>>::new();
-    let mut values = HashMap::new();
-    for binding in bindings {
-        let raw = if let Some(raw) = sources.get(binding.ciphertext.as_path()) {
+    let mut decrypted = BTreeMap::new();
+    for (id, value) in values {
+        let raw = if let Some(raw) = sources.get(value.ciphertext.as_path()) {
             raw.clone()
         } else {
-            let ciphertext = fs::read(&binding.ciphertext)
-                .wrap_err_with(|| format!("read {} failed", binding.ciphertext.display()))?;
+            let ciphertext = fs::read(&value.ciphertext)
+                .wrap_err_with(|| format!("read {} failed", value.ciphertext.display()))?;
             let plaintext = decrypt_with_identities(
                 &ciphertext,
                 identities.iter().map(|identity| identity.as_ref()),
             )
-            .wrap_err_with(|| format!("decrypt {} failed", binding.ciphertext.display()))?;
+            .wrap_err_with(|| format!("decrypt {} failed", value.ciphertext.display()))?;
             let raw = Rc::new(plaintext);
-            sources.insert(&binding.ciphertext, raw.clone());
+            sources.insert(&value.ciphertext, raw.clone());
             raw
         };
-        let secret = binding.secret;
-        let value = if !secret.insert.0.is_empty() || secret.clean_placeholder {
-            let mut value = (*raw).clone();
-            value.insert(&secret.insert, secret.clean_placeholder);
-            Rc::new(value)
+        let plaintext = if !value.insert.0.is_empty() || value.clean_placeholder {
+            let mut plaintext = (*raw).clone();
+            plaintext.insert(&value.insert, value.clean_placeholder);
+            Rc::new(plaintext)
         } else {
             raw
         };
-        values.insert(binding.binding, value);
+        decrypted.insert(id.as_str(), plaintext);
     }
-    Ok(values)
+    Ok(decrypted)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::Secret;
+    use crate::profile::InsertSet;
     use serde_json::json;
     use std::{
         io::Write,
@@ -63,7 +67,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn bindings_share_raw_plaintext_but_keep_transformations_independent() {
+    fn values_share_raw_plaintext_but_keep_transformations_independent() {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let directory = TempDir(std::env::temp_dir().join(format!(
             "vaultix-bindings-{}-{}",
@@ -85,7 +89,7 @@ mod tests {
         writer.write_all(original.as_bytes()).unwrap();
         writer.finish().unwrap();
         fs::write(&path, &ciphertext).unwrap();
-        let secret = |replacement: Option<&str>| -> Secret {
+        let value = |replacement: Option<&str>| -> Value {
             let mut insert = serde_json::Map::new();
             if let Some(replacement) = replacement {
                 insert.insert(
@@ -93,32 +97,22 @@ mod tests {
                     json!({ "content": replacement, "order": 0 }),
                 );
             }
-            serde_json::from_value(json!({
-                "id": "source", "name": "name", "file": "unused-original.age",
-                "owner": "root", "group": "root", "mode": "0400", "path": "/unused",
-                "insert": insert, "cleanPlaceholder": false
-            }))
-            .unwrap()
-        };
-        let definitions = [
-            secret(None),
-            secret(None),
-            secret(Some("first")),
-            secret(Some("second")),
-        ];
-        let bindings = definitions
-            .iter()
-            .zip(["raw-a", "raw-b", "first", "second"])
-            .map(|(secret, binding)| CachedSecret {
-                binding,
-                secret,
+            Value {
                 ciphertext: path.clone(),
-            })
-            .collect::<Vec<_>>();
+                insert: serde_json::from_value::<InsertSet>(insert.into()).unwrap(),
+                clean_placeholder: false,
+            }
+        };
+        let bindings = BTreeMap::from([
+            ("raw-a".to_owned(), value(None)),
+            ("raw-b".to_owned(), value(None)),
+            ("first".to_owned(), value(Some("first"))),
+            ("second".to_owned(), value(Some("second"))),
+        ]);
         #[expect(deprecated)]
         let other_identity = age::x25519::Identity::generate();
         let mut identities: [Box<dyn Identity>; 2] = [Box::new(other_identity), Box::new(identity)];
-        let values = decrypt_bindings(&bindings, &identities).unwrap();
+        let values = decrypt_values(&bindings, &identities).unwrap();
         assert!(Rc::ptr_eq(&values["raw-a"], &values["raw-b"]));
         assert_eq!(values["raw-a"].inner_ref(), original.as_bytes());
         assert_eq!(values["first"].inner_ref(), b"value=first");
@@ -137,7 +131,7 @@ mod tests {
 
         // A later non-matching identity must not hide the matching identity's MAC error.
         identities.reverse();
-        let error = decrypt_bindings(&bindings, &identities).unwrap_err();
+        let error = decrypt_values(&bindings, &identities).unwrap_err();
         assert!(
             matches!(
                 error.downcast_ref::<age::DecryptError>(),

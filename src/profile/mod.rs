@@ -1,12 +1,11 @@
 pub mod install;
 pub mod manifest;
-pub mod phase;
 pub mod placeholder;
 pub mod template;
 
-use eyre::Result;
+use eyre::{Context, Result};
 use install::InstallSpec;
-use lib::plan::{HostInput, Sources, cache_key};
+use lib::plan::{HostInput, cache_key};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, path::PathBuf};
 
@@ -79,12 +78,6 @@ fn default_host_key_type() -> String {
     "age".to_string()
 }
 
-pub struct CachedSecret<'a> {
-    pub binding: &'a str,
-    pub secret: &'a Secret,
-    pub ciphertext: PathBuf,
-}
-
 impl Profile {
     pub fn source_input(&self) -> HostInput<'_> {
         HostInput {
@@ -98,23 +91,20 @@ impl Profile {
         }
     }
 
-    /// Adapt the legacy profile to explicit host-ciphertext bindings. Source
-    /// bytes are only needed while resolving paths, never as deployment keys.
-    pub fn cached_secrets(&self) -> Result<Vec<CachedSecret<'_>>> {
-        let sources = Sources::read(&[self.source_input()], |path| Ok(fs::read(path)?))?;
-        let mut bindings = self.secrets.iter().collect::<Vec<_>>();
-        bindings.sort_by_key(|(id, _)| *id);
-        bindings
-            .into_iter()
-            .map(|(binding, secret)| {
-                let source = sources.get(sources.id(&secret.file)?)?;
-                let key = cache_key(&source.ciphertext, &self.settings.host_pubkey);
-                Ok(CachedSecret {
-                    binding,
-                    secret,
-                    ciphertext: PathBuf::from(&self.settings.cache_in_store).join(key.to_string()),
-                })
-            })
-            .collect()
+    /// Resolve only requested bindings. Both phases and all aliases of a source
+    /// share its cache path without keeping the source bytes in memory.
+    pub fn ciphertext_resolver(&self) -> impl FnMut(&str) -> Result<PathBuf> + '_ {
+        let mut paths = HashMap::<&str, PathBuf>::new();
+        move |id| {
+            let file = self.secrets[id].file.as_str();
+            if let Some(path) = paths.get(file) {
+                return Ok(path.clone());
+            }
+            let bytes = fs::read(file).wrap_err_with(|| format!("read source {file} failed"))?;
+            let key = cache_key(&bytes, &self.settings.host_pubkey);
+            let path = PathBuf::from(&self.settings.cache_in_store).join(key.to_string());
+            paths.insert(file, path.clone());
+            Ok(path)
+        }
     }
 }

@@ -27,22 +27,24 @@ nix build --no-link --option allow-import-from-derivation false .#checks.x86_64-
 
 ## Deployment manifests
 
-The NixOS module prepares a versioned deployment manifest in an ordinary build
-using `vaultix -p <legacy-profile.json> plan`. The output contains the deployment
-metadata with each secret's `file` resolved to its host ciphertext. Activation
-consumes this output directly; it does not reread the original ciphertext or
-recalculate cache keys. This does not use import from derivation or require a Nix
-plugin, and the existing `edit`, `renc` and `nixos-rebuild` workflow is unchanged.
+The NixOS module prepares a deployment plan in an ordinary build using
+`vaultix -p <legacy-profile.json> plan`. This does not use import from derivation
+or a Nix plugin, and the `edit`, `renc` and `nixos-rebuild` workflow is unchanged.
 
-`check` and `deploy` still accept legacy profiles. A manifest is a deployment
-input and cannot replace an original profile for `renc`. The optional `plan`
-command writes JSON to stdout and accepts an existing manifest for validation
-and stable reserialization. Unsupported manifest versions fail explicitly.
+The plan (`schemaVersion` 2) holds only what activation needs: the host keys and,
+for each phase, the host ciphertexts to decrypt, the `insert` steps, the secrets and
+templates to install, and the placeholders of each template. Installation steps
+contain the resolved target and the parsed mode. Activation does not read the
+original ciphertexts, compute cache keys or look up placeholders. `plan` fails when
+a host ciphertext is missing or a mode is not octal.
 
-Each deployment phase resolves its own decryption dependencies. An early template
-can read a normal-phase secret without installing that secret early; unrelated
-normal-phase ciphertext is not accessed by early activation. The manifest check
-still validates the complete cache set during preparation/build.
+Each phase has its own values to decrypt. An early template can read a secret of
+the normal phase without installing that secret early, and early activation does
+not read unrelated ciphertexts of the normal phase.
+
+`check` and `deploy` also accept a legacy profile, which they plan in memory. `renc`
+needs the legacy profile. A manifest with another `schemaVersion` fails; the
+manifest and the `vaultix` binary come from the same system closure.
 
 ## Format
 
