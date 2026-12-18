@@ -9,7 +9,6 @@ vaultixFlake:
 let
   inherit (lib)
     mkOption
-    mkPackageOption
     types
     ;
 
@@ -87,6 +86,17 @@ in
                 to decrypt all secrets.
               '';
             };
+            # Keep the original defaults for callers reading self.vaultix directly.
+            extraPackages = mkOption {
+              type = types.listOf types.package;
+              default = [ ];
+              visible = false;
+            };
+            pinentryPackage = mkOption {
+              type = types.nullOr types.package;
+              default = null;
+              visible = false;
+            };
             app = mkOption {
               type = types.lazyAttrsOf (types.lazyAttrsOf types.package);
               default = lib.mapAttrs (
@@ -111,6 +121,21 @@ in
                     }
                   )
               ) config.allSystems;
+              # Warn once per explicitly configured option, even when overridden for every system.
+              apply =
+                apps:
+                lib.foldr
+                  (
+                    name:
+                    lib.warnIf (
+                      submod.options.${name}.highestPrio < (lib.mkOptionDefault null).priority
+                    ) "flake.vaultix.${name} is deprecated. Use perSystem.vaultix.${name} instead."
+                  )
+                  apps
+                  [
+                    "extraPackages"
+                    "pinentryPackage"
+                  ];
               readOnly = true;
               defaultText = "Auto generate by flake module";
               description = ''
@@ -145,17 +170,19 @@ in
             '';
           };
           extraPackages = mkOption {
-            type = with types; listOf package;
-            default = [ ];
+            type = types.listOf types.package;
+            default = config.flake.vaultix.extraPackages;
+            defaultText = lib.literalExpression "[ ]";
             example = lib.literalExpression "[ pkgs.age-plugin-yubikey ]";
             description = ''
               Set of extra packages like age plugins to be added in edit/renc's path.
             '';
           };
-          pinentryPackage = mkPackageOption pkgs "pinentry-qt" {
-            nullable = true;
-            default = null;
-            extraDescription = ''
+          pinentryPackage = mkOption {
+            type = types.nullOr types.package;
+            default = config.flake.vaultix.pinentryPackage;
+            defaultText = lib.literalExpression "null";
+            description = ''
               Which pinentry interface to use. If not `null`, the path to the mainProgram
               as defined in the package’s meta attributes will be set to PINENTRY_PROGRAM
               environment variable picked up by edit/renc command.
