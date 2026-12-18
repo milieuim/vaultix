@@ -33,10 +33,7 @@ impl<T> SecBuf<T> {
     }
 
     pub fn hash_with(&self, host_ssh_recip: &str) -> blake3::Hash {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&self.buf);
-        hasher.update(host_ssh_recip.as_bytes());
-        hasher.finalize()
+        lib::plan::cache_key(&self.buf, host_ssh_recip)
     }
 }
 
@@ -51,18 +48,20 @@ pub trait Decryptable {
     fn decrypt(&self, ident: &dyn Identity) -> Result<SecBuf<Plain>>;
 }
 
+pub fn decrypt_ciphertext(buffer: &[u8], ident: &dyn Identity) -> Result<SecBuf<Plain>> {
+    let decryptor = age::Decryptor::new(buffer)?;
+    let mut dec_content = vec![];
+    let mut reader = decryptor.decrypt(iter::once(ident))?;
+    let bytes_read = reader.read_to_end(&mut dec_content)?;
+    debug!("decrypted secret {} bytes", bytes_read);
+    Ok(SecBuf::new(dec_content))
+}
+
 macro_rules! impl_decryptable {
     ($type:ty) => {
         impl Decryptable for $type {
             fn decrypt(&self, ident: &dyn Identity) -> Result<SecBuf<Plain>> {
-                let buffer = self.buf_ref();
-                let decryptor = age::Decryptor::new(&buffer[..])?;
-
-                let mut dec_content = vec![];
-                let mut reader = decryptor.decrypt(iter::once(ident))?;
-                let bytes_read = reader.read_to_end(&mut dec_content)?;
-                debug!("decrypted secret {} bytes", bytes_read);
-                Ok(SecBuf::new(dec_content))
+                decrypt_ciphertext(self.buf_ref(), ident)
             }
         }
     };

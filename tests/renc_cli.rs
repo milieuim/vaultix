@@ -390,3 +390,45 @@ fn check_accepts_legacy_profile_with_host_cache_in_store_after_renc() {
     assert_eq!(entries(&fixture.host_cache), vec![fixture.artifact.clone()]);
     assert_success(&fixture.check());
 }
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn renc_keeps_both_recipient_generations_for_the_same_host() {
+    let fixture = Fixture::new();
+    #[expect(deprecated)]
+    let next_identity = age::x25519::Identity::generate();
+    let next_recipient = next_identity.to_public().to_string();
+    let mut next: serde_json::Value =
+        serde_json::from_slice(&fs::read(&fixture.profile).unwrap()).unwrap();
+    next["settings"]["hostPubkey"] = json!(next_recipient);
+    let source = next["secrets"]["first-binding"]["file"].as_str().unwrap();
+    let mut key_input = fs::read(source).unwrap();
+    key_input.extend_from_slice(next_recipient.as_bytes());
+    let next_artifact = fixture
+        .host_cache
+        .join(blake3::hash(&key_input).to_string());
+    let next_profile = fixture.temp.0.join("next-profile.json");
+    fs::write(&next_profile, serde_json::to_vec(&next).unwrap()).unwrap();
+    let run = || {
+        fixture
+            .command()
+            .arg("--profile")
+            .arg(&next_profile)
+            .arg("renc")
+            .arg("--identity")
+            .arg(&fixture.admin_identity)
+            .arg("--cache")
+            .arg(&fixture.cache)
+            .output()
+            .unwrap()
+    };
+    assert_success(&run());
+    let first = fs::read(&fixture.artifact).unwrap();
+    let second = fs::read(&next_artifact).unwrap();
+    assert_eq!(decrypt(&first, &fixture.host_identity), fixture.plaintext);
+    assert_eq!(decrypt(&second, &next_identity), fixture.plaintext);
+    assert_success(&run());
+    assert_eq!(fs::read(&fixture.artifact).unwrap(), first);
+    assert_eq!(fs::read(&next_artifact).unwrap(), second);
+    assert_eq!(entries(&fixture.host_cache).len(), 2);
+}
