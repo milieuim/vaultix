@@ -35,15 +35,4 @@ manifest) vaultix -p profile.json plan > deploy.json ;;
 profile) cp profile.json deploy.json ;;
 *) echo "unknown input: $input" >&2 && exit 2 ;;
 esac
-# Older versions log to stdout.
-deploy() { vaultix -p deploy.json deploy "$@" >> deploy.log 2>&1 || { cat deploy.log >&2 && exit 1; }; }
-# Two generations of each phase, in both orders.
-deploy --early
-deploy
-deploy
-deploy --early
-if grep ERROR deploy.log >&2; then
-  echo "deploy logged errors" >&2
-  exit 1
-fi
-python3 "$here/snapshot.py" "$work"
+python3 "$here/phases.py" "$input" "$work"

@@ -25,9 +25,10 @@ deployment phases, templates, permissions and repeated generations:
 nix build --no-link --option allow-import-from-derivation false .#checks.x86_64-linux.deployment-manifest-integration
 ```
 
-The deploy parity check deploys a fixed profile twice per phase and compares every
-resulting file, mode and generation link with `dev/deploy-parity/expected.json`.
-Vaultix produced that file before deployment used a plan:
+The deploy parity check compares files, modes and generation links after each
+phase with `dev/deploy-parity/expected.json`, recorded with Vaultix at `d6cf61a`.
+It also starts with the normal phase in a fresh directory and checks that invalid
+plans leave the previous generation intact.
 
 ```bash
 # Run the check
@@ -55,9 +56,12 @@ Each phase has its own values to decrypt. An early template can read a secret of
 the normal phase without installing that secret early, and early activation does
 not read unrelated ciphertexts of the normal phase.
 
-`check` and `deploy` also accept a legacy profile, which they plan in memory. `renc`
-needs the legacy profile. A manifest with another `schemaVersion` fails; the
-manifest and the `vaultix` binary come from the same system closure.
+`deploy` resolves only the sources required by the selected phase of a legacy
+profile. `check` verifies the entire legacy cache. `renc` needs the legacy profile.
+For prepared plans, `check` and `plan` validate modes and value references in
+both phases. `deploy` validates the selected phase before creating a generation.
+The manifest and `vaultix` come from the same system closure and must agree on
+`schemaVersion`.
 
 ## Format
 
