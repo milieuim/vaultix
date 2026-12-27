@@ -71,21 +71,34 @@ pub struct TemplateTask {
 }
 
 impl PhasePlan {
-    /// Check task references and permissions before activation touches the filesystem.
+    /// A template may depend on a value installed only in the other phase.
+    /// Use binding IDs here since two bindings can transform the same ciphertext differently.
+    fn value_references(&self) -> impl Iterator<Item = (&str, &Install)> {
+        self.secrets
+            .iter()
+            .map(|task| (task.value.as_str(), &task.install))
+            .chain(self.templates.iter().flat_map(|task| {
+                task.placeholders
+                    .values()
+                    .map(|id| (id.as_str(), &task.install))
+            }))
+    }
+
+    /// Activation decrypts every entry in values, so require exactly the referenced IDs.
     pub fn validate(&self) -> Result<()> {
-        let check_value = |id: &str, install: &Install| -> Result<()> {
+        let mut required = BTreeSet::new();
+        for (id, install) in self.value_references() {
             if !self.values.contains_key(id) {
                 bail!("missing value `{id}` for `{}`", install.name);
             }
-            Ok(())
-        };
-        for task in &self.secrets {
-            check_value(&task.value, &task.install)?;
+            required.insert(id);
         }
-        for task in &self.templates {
-            for id in task.placeholders.values() {
-                check_value(id, &task.install)?;
-            }
+        if let Some(id) = self
+            .values
+            .keys()
+            .find(|id| !required.contains(id.as_str()))
+        {
+            bail!("unreferenced value `{id}` in phase `{}`", self.link);
         }
         for install in self
             .secrets
@@ -225,21 +238,19 @@ fn build_phase(
         .collect::<Result<Vec<_>>>()?;
     templates.sort_by(|a, b| a.0.cmp(b.0));
 
-    let needed = secrets
-        .iter()
-        .map(|task| &task.value)
-        .chain(
-            templates
-                .iter()
-                .flat_map(|(_, task)| task.placeholders.values()),
-        )
-        .collect::<BTreeSet<_>>();
-    let values = needed
+    let mut phase = PhasePlan {
+        link: link.clone(),
+        values: BTreeMap::new(),
+        secrets,
+        templates: templates.into_iter().map(|(_, task)| task).collect(),
+    };
+    let needed: BTreeSet<_> = phase.value_references().map(|(id, _)| id).collect();
+    phase.values = needed
         .into_iter()
         .map(|id| {
             let secret = &profile.secrets[id];
             Ok((
-                id.clone(),
+                id.to_owned(),
                 Value {
                     ciphertext: resolve(id)?,
                     insert: secret.insert.clone(),
@@ -249,12 +260,7 @@ fn build_phase(
         })
         .collect::<Result<_>>()?;
 
-    Ok(PhasePlan {
-        link: link.clone(),
-        values,
-        secrets,
-        templates: templates.into_iter().map(|(_, task)| task).collect(),
-    })
+    Ok(phase)
 }
 
 fn validate_version(version: u32) -> Result<()> {
@@ -428,6 +434,36 @@ mod tests {
     }
 
     #[test]
+    fn repeated_template_references_need_one_value_and_only_in_the_selected_phase() {
+        let placeholder = format!("{{{{ {} }}}}", "a".repeat(64));
+        let template = |name: &str| {
+            json!({
+                "name": name, "content": placeholder, "trim": true,
+                "owner": "root", "group": "root", "mode": "0400", "path": format!("/early/{name}")
+            })
+        };
+        let profile = profile(
+            json!({ "dependency": secret("dependency", "/normal/dependency", "0400") }),
+            json!({ "one": template("one"), "two": template("two") }),
+            &["one", "two"],
+            json!({ "dependency": placeholder }),
+        );
+        let mut plan = build(&profile).unwrap();
+        let early = plan.early.as_mut().unwrap();
+        assert_eq!(early.values.len(), 1);
+        early.validate().unwrap();
+        early
+            .values
+            .insert("alias".into(), early.values["dependency"].clone());
+        let error = plan.deploy(true).unwrap_err();
+        assert!(
+            error.to_string().contains("unreferenced value `alias`"),
+            "{error}"
+        );
+        plan.normal.as_ref().unwrap().validate().unwrap();
+    }
+
+    #[test]
     fn installs_are_planned_against_the_directory_of_the_phase() {
         let profile = profile(
             json!({
@@ -504,6 +540,7 @@ mod tests {
         let plan = serde_json::to_value(build(&profile).unwrap()).unwrap();
         for (path, value, expected) in [
             ("/normal/secrets/0/value", json!("bad"), "missing value"),
+            ("/normal/secrets", json!([]), "unreferenced value `a`"),
             (
                 "/normal/secrets/0/install/target",
                 json!({"generation": "../0/a"}),

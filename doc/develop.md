@@ -60,7 +60,10 @@ not read unrelated ciphertexts of the normal phase.
 `deploy` resolves only the sources required by the selected phase of a legacy
 profile. `check` verifies the entire legacy cache. `renc` needs the legacy profile.
 For prepared plans, `check` and `plan` validate modes and value references in
-both phases. `deploy` validates the selected phase before creating a generation.
+both phases. Each phase's `values` must contain exactly the IDs referenced by
+its secret tasks and template placeholder mappings. Shared references count once.
+An extra ID is rejected even if it points to a ciphertext used by another ID.
+`deploy` validates only the selected phase before loading keys or decrypting any values.
 The manifest and `vaultix` come from the same system closure and must agree on
 `schemaVersion`.
 

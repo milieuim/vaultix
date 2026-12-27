@@ -99,10 +99,12 @@ verify(fresh, early=0, normal=0, cross=False)
 
 # Only the current binary supports manifests. Keep profile mode usable with pre-stack builds.
 if kind == "manifest":
-    for error in [b"missing value", b"invalid mode"]:
+    for error in [b"missing value", b"unreferenced value", b"invalid mode"]:
         invalid = json.loads(Path("deploy.json").read_text())
         if error == b"missing value":
             invalid["normal"]["templates"][0]["placeholders"] = {"unknown": "missing"}
+        elif error == b"unreferenced value":
+            invalid["normal"]["values"]["extra"] = invalid["normal"]["values"]["plain"]
         else:
             invalid["normal"]["secrets"][0]["install"]["mode"] = 0o10000
         Path("invalid.json").write_text(json.dumps(invalid))
