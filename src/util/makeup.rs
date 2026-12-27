@@ -1,3 +1,6 @@
+mod plaintexts;
+
+use plaintexts::{Cache, Request};
 use std::{
     collections::BTreeMap,
     iter,
@@ -8,7 +11,7 @@ use std::{
 };
 
 use age::{Identity, Recipient};
-use eyre::{Context, Result, eyre};
+use eyre::{Context, Result, bail, eyre};
 use lib::plan::{RencPlan, SourceId, Sources};
 use log::{debug, error, info};
 
@@ -26,47 +29,32 @@ use crate::{
 struct Plaintexts<'a> {
     sources: &'a Sources,
     identity: &'a dyn Identity,
-    /// The number of hosts that have not been prepared yet and need each source.
-    uses: BTreeMap<SourceId, usize>,
-    /// `None` when decryption failed, so that it is not tried again.
-    cache: BTreeMap<SourceId, Option<Arc<SecBuf<Plain>>>>,
+    cache: Cache<Arc<SecBuf<Plain>>>,
 }
 
 impl Plaintexts<'_> {
     fn get(&mut self, source: SourceId, host: &str) -> Result<Arc<SecBuf<Plain>>> {
-        let sources = self.sources;
-        let source_data = sources.get(source)?;
+        let source_data = self.sources.get(source)?;
         let path = &source_data.path;
-        match self.cache.get(&source) {
-            Some(Some(plaintext)) => {
+        let slot = match self.cache.request(source.0) {
+            Request::Reuse(plaintext) => {
                 info!("reuse {path} for {host}");
                 return Ok(Arc::clone(plaintext));
             }
-            Some(None) => {
-                return Err(eyre!(
-                    "skip {host}: {path} could not be decrypted, see the error above"
-                ));
+            Request::Failed => {
+                bail!("skip {host}: {path} could not be decrypted, see the error above")
             }
-            None => {}
-        }
+            Request::Unscheduled => bail!("no pending job for {path} on {host}"),
+            Request::Decrypt(slot) => slot,
+        };
         info!("decrypt {path} for {host}");
-        let plaintext = decrypt_ciphertext(&source_data.ciphertext, self.identity)
-            .wrap_err_with(|| format!("decrypt {path} for {host} failed"))
-            .map(Arc::new);
-        self.cache.insert(source, plaintext.as_ref().ok().cloned());
-        plaintext
-    }
-
-    /// Drops the plaintexts that no later host needs. The workers keep their own references.
-    fn release(&mut self, sources: impl IntoIterator<Item = SourceId>) {
-        for source in sources {
-            let uses = self.uses.get_mut(&source).expect("counted source");
-            *uses -= 1;
-            if *uses == 0 {
-                self.uses.remove(&source);
-                self.cache.remove(&source);
-            }
-        }
+        // On error the reservation stays empty, so later hosts see Failed.
+        let plaintext = Arc::new(
+            decrypt_ciphertext(&source_data.ciphertext, self.identity)
+                .wrap_err_with(|| format!("decrypt {path} for {host} failed"))?,
+        );
+        *slot = Some(Arc::clone(&plaintext));
+        Ok(plaintext)
     }
 }
 
@@ -175,20 +163,19 @@ fn makeup_with_workers(
             hosts.push((host, missing));
         }
     }
+    let jobs: Vec<_> = hosts
+        .iter()
+        .flat_map(|(_, missing)| missing.iter().map(|(_, source)| source.0))
+        .collect();
     let mut plaintexts = Plaintexts {
         sources,
         identity: ident.as_ref(),
-        uses: BTreeMap::new(),
-        cache: BTreeMap::new(),
+        cache: Cache::new(&jobs),
     };
-    for (_, missing) in &hosts {
-        for (_, source) in missing {
-            *plaintexts.uses.entry(*source).or_default() += 1;
-        }
-    }
+    drop(jobs);
 
     let mut errors = Vec::new();
-    thread::scope(|scope| {
+    thread::scope(|scope| -> Result<()> {
         let mut workers = Workers::new(scope, max_workers);
         for (host, missing) in hosts {
             workers.wait_for_slot(&mut errors);
@@ -207,7 +194,14 @@ fn makeup_with_workers(
                 }
                 Ok((recipient, prepared))
             })();
-            plaintexts.release(missing.into_iter().map(|(_, source)| source));
+            // Even a recipient error or an early decryption failure consumes
+            // all this host's jobs. Workers retain their own Arc references.
+            for (_, source) in missing {
+                if !plaintexts.cache.release(source.0) {
+                    workers.join(&mut errors);
+                    bail!("unexpected release of source {} on {}", source.0, host.id);
+                }
+            }
 
             match prepared {
                 Ok((recipient, jobs)) => {
@@ -234,12 +228,12 @@ fn makeup_with_workers(
                 Err(err) => errors.push(err),
             }
         }
-        debug_assert!(
-            plaintexts.cache.is_empty(),
-            "plaintexts outlive their hosts"
-        );
         workers.join(&mut errors);
-    });
+        if !plaintexts.cache.is_empty() {
+            bail!("unreleased source after preparing all hosts");
+        }
+        Ok(())
+    })?;
 
     for err in &errors {
         error!("{err:#}");
@@ -265,6 +259,46 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
         time::Duration,
     };
+
+    #[test]
+    fn last_release_drops_only_the_managers_reference() {
+        let mut cache = Cache::new(&[3, 7, 3]);
+        let Request::Decrypt(slot) = cache.request(3) else {
+            panic!("first request must reserve the slot");
+        };
+        let plaintext = Arc::new(SecBuf::<Plain>::new(b"shared".to_vec()));
+        let weak = Arc::downgrade(&plaintext);
+        *slot = Some(plaintext);
+        assert!(cache.release(3));
+        assert!(cache.release(7)); // skipped before decryption
+        assert!(!cache.is_empty());
+        let Request::Reuse(cached) = cache.request(3) else {
+            panic!("second request must reuse the first decryption");
+        };
+        let worker = Arc::clone(cached);
+        assert!(cache.release(3));
+        assert!(cache.is_empty());
+        assert_eq!(weak.strong_count(), 1);
+        assert_eq!(worker.inner_ref(), b"shared");
+        drop(worker);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn cache_never_reopens_failed_or_retired_sources() {
+        let mut cache = Cache::<()>::new(&[1, 1, 2]);
+        assert!(matches!(cache.request(1), Request::Decrypt(_)));
+        // An error returns without writing to the reserved slot.
+        assert!(cache.release(1));
+        assert!(matches!(cache.request(1), Request::Failed));
+        assert!(cache.release(1));
+        assert!(!cache.release(1));
+        assert!(matches!(cache.request(1), Request::Unscheduled));
+        assert!(!cache.release(usize::MAX));
+        assert!(matches!(cache.request(2), Request::Decrypt(_)));
+        assert!(cache.release(2));
+        assert!(cache.is_empty());
+    }
 
     #[test]
     fn a_finished_worker_frees_its_slot_while_an_older_one_runs() {
@@ -441,6 +475,59 @@ mod tests {
             );
             assert_eq!(read("b", &hosts[1]), [b"shared".to_vec()]);
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn skipped_jobs_are_released_without_poisoning_later_hosts() {
+        let admin = age::pq::Identity::generate();
+        let other = age::pq::Identity::generate();
+        let host = age::pq::Identity::generate();
+        let recipient = host.to_public().to_string();
+        let inputs = [
+            HostInput {
+                id: "a",
+                recipient: "invalid",
+                sources: vec!["unused"],
+            },
+            HostInput {
+                id: "b",
+                recipient: &recipient,
+                sources: vec!["foreign", "shared"],
+            },
+            HostInput {
+                id: "c",
+                recipient: &recipient,
+                sources: vec!["shared"],
+            },
+        ];
+        let sources = Sources::read(&inputs, |path| {
+            let key = if path == "foreign" { &other } else { &admin };
+            Ok(encrypt(path.as_bytes(), &key.to_public()))
+        })
+        .unwrap();
+        let mut plan = RencPlan::create(&inputs, &sources).unwrap();
+        // Force failure before b requests shared, independent of random ciphertext order.
+        plan.hosts[1].jobs.sort_by_key(|job| job.source);
+        let cache = TempDir::new();
+        let artifact = cache.0.join("c").join(&plan.hosts[2].jobs[0].cache_key);
+        let calls = Rc::new(Cell::new(0));
+        let error = makeup_with_workers(
+            plan,
+            &sources,
+            &cache.0,
+            Box::new(Counting {
+                inner: admin,
+                calls: calls.clone(),
+            }),
+            2,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "2 host(s) failed to re-encrypt");
+        assert_eq!(calls.get(), 2);
+        assert!(!cache.0.join("a").exists());
+        assert!(!cache.0.join("b").exists());
+        assert_eq!(decrypt(&artifact, &host), b"shared");
     }
 
     #[test]
