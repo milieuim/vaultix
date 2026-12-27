@@ -294,7 +294,6 @@ impl DeployPlan {
                 .map(|task| {
                     let mut template = task.content.clone();
                     for (placeholder, value) in &task.placeholders {
-                        log::trace!("template before process: {template}");
                         let inserted = String::from_utf8_lossy(plaintext(value)?.inner_ref());
                         let inserted = if task.trim {
                             inserted.trim()

@@ -175,8 +175,6 @@ impl SecBuf<Plain> {
 
         extract_all_hashes(self_string.as_str(), &mut hash_extract_res);
 
-        log::trace!("{:?}", hash_extract_res);
-
         let mut ins_map: Vec<_> = ins_map.iter().collect();
 
         ins_map.sort_by_key(|(_, v)| v.order);
@@ -187,7 +185,6 @@ impl SecBuf<Plain> {
 
         ins_map.iter().for_each(|(k, v)| {
             if hash_extract_res.contains(&k.as_str()) {
-                log::debug!("inserting content corresponding to placeholder: {k}");
                 let braced_hash_str = brace_the_str(k);
                 let string_after_this_replace =
                     new_string.replace(braced_hash_str.as_str(), &v.content);

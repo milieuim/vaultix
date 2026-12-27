@@ -48,20 +48,29 @@ def verify(root, early=-1, normal=-1, cross=True):
     return actual
 
 
-def run(profile, *args, error=None):
+def run(profile, *args, error=None, log_level="warn"):
     # Older versions log to stdout.
     result = subprocess.run(
-        ["vaultix", "-p", profile, *args], check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        ["vaultix", "-p", profile, *args], check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        env={**os.environ, "RUST_LOG": log_level},
     )
     if error is None:
         assert result.returncode == 0 and b"ERROR" not in result.stdout, result.stdout
     else:
         assert result.returncode != 0 and error in result.stdout, (args, result.stdout)
+    return result.stdout
 
 
 run("deploy.json", "deploy", "--early")
 verify(work, early=0)
-run("deploy.json", "deploy")
+if kind == "manifest":
+    # The second substitution in 'several' must not log the first one's plaintext.
+    trace = run("deploy.json", "deploy", log_level="trace")
+    assert b"TRACE" in trace
+    for plaintext in (b"plain value", b"padded value", b"a" * 64):
+        assert plaintext not in trace, "decrypted content in trace output"
+else:
+    run("deploy.json", "deploy")
 verify(work, early=0, normal=0)
 run("deploy.json", "deploy")
 verify(work, early=0, normal=1)
