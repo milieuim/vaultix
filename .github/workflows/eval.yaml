@@ -32,10 +32,11 @@ jobs:
         run: |
           nix build .
 
-      - name: Verify re-encryption jobs and phase dependencies
+      - name: Verify planning and plaintext cache invariants
         run: |
           nix build --no-link -L --option allow-import-from-derivation false \
-            .#checks.x86_64-linux.verus-renc .#checks.x86_64-linux.verus-phase
+            .#checks.x86_64-linux.verus-renc .#checks.x86_64-linux.verus-phase \
+            .#checks.x86_64-linux.verus-plaintexts
 
       - name: Run Rust tests
         run: nix build .#checks.x86_64-linux.crate-nextest

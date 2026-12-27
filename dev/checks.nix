@@ -48,7 +48,7 @@
       cargoVendorDir = craneLib.vendorCargoDeps { cargoLock = self + "/Cargo.lock"; };
       cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
-      # Both checks use the production Rust file as the entire verification crate.
+      # Each check uses the production Rust file as the entire verification crate.
       verify =
         name: source: minimum:
         pkgs.runCommand "verify-${name}"
@@ -227,6 +227,7 @@
         # The pinned Verus binary is available for x86_64 Linux.
         verus-renc = verify "selection" ../src/plan/selection.rs 4;
         verus-phase = verify "dependencies" ../src/profile/manifest/dependencies.rs 7;
+        verus-plaintexts = verify "plaintexts" ../src/util/makeup/plaintexts.rs 5;
 
         # Hosts must not receive the flake source.
         host-closure-without-flake =
