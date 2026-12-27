@@ -1,7 +1,3 @@
-use std::fs::{OpenOptions, Permissions};
-use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
 use std::{io::Read, iter, marker::PhantomData};
 
 use age::{Identity, Recipient};
@@ -97,12 +93,10 @@ pub struct Encrypted {
     pub post_quantum: bool,
 }
 
-use log::{debug, trace};
+use log::debug;
 
 use crate::parser::extract_all_hashes;
 use crate::profile::InsertSet;
-
-use super::set_owner_group;
 
 impl SecBuf<Plain> {
     /// encrypt with host pub key, ssh key
@@ -132,39 +126,6 @@ impl SecBuf<Plain> {
             ciphertext: SecBuf::new(enc_content),
             post_quantum: !classic.get(),
         })
-    }
-
-    pub fn deploy_to_fs(
-        &self,
-        install: &crate::profile::install::Install,
-        dst: PathBuf,
-    ) -> Result<()> {
-        if let Some(parent) = dst.parent() {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o751)
-                .create(parent)?;
-        }
-
-        let mut the_file = {
-            let permissions = Permissions::from_mode(install.mode);
-            trace!("apply file permission: {permissions:?}");
-
-            let file = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(dst)?;
-
-            file.set_permissions(permissions)?;
-
-            set_owner_group::set_owner_and_group(&file, &install.owner, &install.group)?;
-
-            file
-        };
-        the_file.write_all(self.inner_ref())?;
-        Ok(())
     }
 
     pub fn insert(&mut self, ins_set: &InsertSet, clean_after_replace_complete: bool) {

@@ -1,9 +1,8 @@
 //! Where and how a secret or a template is installed.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use eyre::{Context, Result};
-use log::warn;
+use eyre::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::parser::parse_permissions_str;
@@ -56,12 +55,6 @@ impl InstallSpec {
         let target = if path == default_path {
             Target::Generation(PathBuf::from(&self.name))
         } else {
-            if path.starts_with(&default_path) {
-                warn!(
-                    "`{}` is installed inside the decrypted directory. Set `name` instead of `path`.",
-                    self.path
-                );
-            }
             Target::Path(path.to_path_buf())
         };
         Ok(Install {
@@ -75,6 +68,36 @@ impl InstallSpec {
 }
 
 impl Install {
+    pub fn validate(&self, link: &Path) -> Result<()> {
+        if self.mode > 0o7777 {
+            bail!("invalid mode {:#o} for `{}`", self.mode, self.name);
+        }
+        match &self.target {
+            Target::Generation(path) => {
+                if path.file_name().is_none()
+                    || !path.components().all(|c| matches!(c, Component::Normal(_)))
+                {
+                    bail!("invalid generation path {}", path.display());
+                }
+            }
+            Target::Path(path) => {
+                if !path.is_absolute()
+                    || path.file_name().is_none()
+                    || path.components().any(|c| c == Component::ParentDir)
+                {
+                    bail!("invalid custom path {}", path.display());
+                }
+                if path.starts_with(link) {
+                    bail!(
+                        "custom path {} inside the active link, set name instead",
+                        path.display()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn destination(&self, generation_dir: &Path) -> PathBuf {
         match &self.target {
             Target::Generation(path) => generation_dir.join(path),

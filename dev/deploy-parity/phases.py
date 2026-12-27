@@ -2,6 +2,8 @@
 
 import json
 import os
+import resource
+import signal
 import stat
 import subprocess
 import sys
@@ -107,6 +109,43 @@ if kind == "manifest":
         for operation in ["check", "plan", "deploy"]:
             run("invalid.json", operation, error=error)
             assert snapshot(work) == final
+
+    # Fail after staging other files. Check the link, generations, custom files
+    # and temporary paths, including the case of a failed first activation.
+    for task_type, target in [
+        ("secrets", {"generation": "plain/child"}),
+        ("templates", {"generation": "plain/child"}),
+        ("templates", {"path": str(work / "elsewhere/custom/child")}),
+        ("templates", {"path": str(work / "mount/normal/1/child")}),
+    ]:
+        invalid = json.loads(Path("deploy.json").read_text())
+        normal = invalid["normal"]
+        # Change the pending custom write so an early publish would be visible.
+        custom = next(task for task in normal["secrets"] if task["value"] == "custom")
+        custom["install"]["mode"] = 0o600
+        normal[task_type][-1]["install"]["target"] = target
+        Path("failed.json").write_text(json.dumps(invalid))
+        run("failed.json", "deploy", error=b"stage ")
+        assert snapshot(work) == final
+
+    # A real short write followed by EFBIG. Ignore SIGXFSZ only in this child
+    # so deploy can propagate the write error and clean up the transaction.
+    def limit_writes():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (1, 1))
+
+    result = subprocess.run(["vaultix", "-p", "deploy.json", "deploy"],
+                            preexec_fn=limit_writes, capture_output=True)
+    assert result.returncode > 0 and b"stage " in result.stderr, result.stderr
+    assert snapshot(work) == final
+
+    first = work.with_name("first")
+    (first / "mount").mkdir(parents=True)
+    invalid = json.loads(Path("deploy.json").read_text().replace(str(work), str(first)))
+    invalid["early"]["templates"][0]["install"]["target"] = {"generation": "early-only/child"}
+    Path("failed.json").write_text(json.dumps(invalid))
+    run("failed.json", "deploy", "--early", error=b"stage ")
+    assert set(snapshot(first)) == {"mount", "mount/early"}
 
     # Only normal needs insert.age. The early template still needs plain.age.
     Path("insert.age").unlink()

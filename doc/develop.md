@@ -28,7 +28,8 @@ nix build --no-link --option allow-import-from-derivation false .#checks.x86_64-
 The deploy parity check compares files, modes and generation links after each
 phase with `dev/deploy-parity/expected.json`, recorded with Vaultix at `d6cf61a`.
 It also starts with the normal phase in a fresh directory and checks that invalid
-plans leave the previous generation intact.
+plans leave the previous generation intact. Manifest mode also checks trace output,
+file and directory conflicts, a short write, and a failed first activation.
 
 ```bash
 # Run the check

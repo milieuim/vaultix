@@ -1,10 +1,7 @@
-use std::{
-    fs::{self, Permissions},
-    io::{self, ErrorKind},
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
-    str::FromStr,
-};
+mod transaction;
+
+use std::{fs, io::ErrorKind, path::Path};
+use transaction::Transaction;
 
 use crate::{
     parser::recipient::ssh_host_key_type,
@@ -135,85 +132,28 @@ impl DeployPlan {
         Ok(ret)
     }
 
-    /// init decrypted mount point or return the generation count
-    pub fn init_generation_dir(&self, early: bool) -> Result<PathBuf> {
-        let mut max = 0;
-
-        let dir_contains_gen = {
-            let infix = if early { "early" } else { "normal" };
-            let mut ret = PathBuf::from_str(self.decrypted_mount_point.as_str())?;
-            ret.push(infix);
-            ret
-        };
-
-        let res = match fs::read_dir(self.decrypted_mount_point.as_str()) {
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                let support_ramfs =
-                    SupportedFilesystems::new().map(|fss| fss.is_supported("ramfs"));
-                if !support_ramfs? {
-                    let err =
-                        "ramfs not supported! Refusing extract secret since it will write to disk";
-                    error!("{err}");
-                    eyre::bail!(err);
-                }
-                let path = self.decrypted_mount_point.as_str();
-                info!("creating mount point {path}");
-                fs::create_dir_all(path).wrap_err_with(|| {
-                    format!(
-                        "creating decrypted mountpoint: {:?}",
-                        self.decrypted_mount_point.as_str()
-                    )
-                })?;
-                Mount::builder()
-                    .fstype("ramfs")
-                    .flags(MountFlags::NOSUID)
-                    .data("relatime")
-                    .data("mode=751")
-                    .mount(String::default(), self.decrypted_mount_point.as_str())
-                    .map(|_| ()) // not needed.
-                    .wrap_err(eyre!("mount tmpfs error"))
-            }
-            Err(e) => {
-                error!("{e}");
-                Err(e).wrap_err(eyre!("read mountpoint error"))
-            }
-            Ok(_) => {
-                if !dir_contains_gen.exists() {
-                    fs::create_dir(&dir_contains_gen)?
-                }
-
-                fs::read_dir(&dir_contains_gen)
-                    .wrap_err_with(|| eyre!("reading {dir_contains_gen:?} fail"))
-                    .and_then(|mut o| {
-                        o.try_for_each(|en| {
-                            en.wrap_err_with(|| eyre!("enter subdir of decrypted mount point fail"))
-                                .and_then(|d| {
-                                    match str::parse::<usize>(
-                                        d.file_name().to_string_lossy().to_string().as_str(),
-                                    ) {
-                                        Err(e) => Err(eyre!("parse generation fail: {e}")),
-                                        Ok(res) => {
-                                            debug!(
-                                                "found generation {res} in {dir_contains_gen:?}"
-                                            );
-                                            if res >= max {
-                                                max = res + 1;
-                                            }
-                                            Ok(())
-                                        }
-                                    }
-                                })
-                        })
-                    })
-            }
-        };
-
-        res.map(|_| {
-            let mut dir_for_gen = dir_contains_gen;
-            dir_for_gen.push(max.to_string());
-            dir_for_gen
-        })
+    fn ensure_mount(&self) -> Result<()> {
+        let path = &self.decrypted_mount_point;
+        match fs::read_dir(path) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e).wrap_err("read mountpoint"),
+        }
+        if !SupportedFilesystems::new()?.is_supported("ramfs") {
+            bail!("ramfs not supported! Refusing extract secret since it will write to disk");
+        }
+        info!("creating mount point {path}");
+        fs::create_dir_all(path)?;
+        Mount::builder()
+            .fstype("ramfs")
+            .flags(MountFlags::NOSUID)
+            .data("relatime")
+            .data("mode=751")
+            .mount(String::default(), path.as_str())
+            .map(|_| ())
+            .wrap_err("mount ramfs")
     }
+
     /// Extracts the secrets of a phase to `<decryptedMountPoint>/<phase>/<generation>`, and
     /// links the directory of the phase, such as `/run/vaultix`, to that generation.
     pub fn deploy(&self, early: bool) -> Result<()> {
@@ -234,32 +174,13 @@ impl DeployPlan {
             self.get_host_key_identities()?
         };
 
-        let symlink_dst = phase.link.as_str();
-        match fs::symlink_metadata(symlink_dst) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            e @ Err(_) => e.map(|_| ())?,
-            Ok(res) => {
-                if !res.file_type().is_symlink() {
-                    bail!("The decrypted dir {symlink_dst} should be symlink. abort")
-                }
-            }
-        }
-
         let plain_map = decrypt_values(&phase.values, &host_prv_keys)
             .wrap_err("decrypt failed, please delete cache dir and try re-encrypt")?;
 
-        let generation_dir = self.init_generation_dir(early)?;
-
-        let target_generation_dir = {
-            fs::create_dir_all(&generation_dir)
-                .wrap_err_with(|| eyre!("create {generation_dir:?} fail"))
-                .and_then(|_| {
-                    fs::set_permissions(&generation_dir, Permissions::from_mode(0o751))
-                        .wrap_err_with(|| eyre!("set permission failed"))
-                })?;
-            debug!("extract target dir with generation number as suffix path: {generation_dir:?}");
-            generation_dir
-        };
+        self.ensure_mount()?;
+        let directory =
+            Path::new(&self.decrypted_mount_point).join(if early { "early" } else { "normal" });
+        let mut transaction = Transaction::begin(&directory, Path::new(&phase.link))?;
 
         let plaintext = |id: &str| {
             plain_map
@@ -267,66 +188,23 @@ impl DeployPlan {
                 .wrap_err_with(|| eyre!("decrypted content of {id} must be found"))
         };
 
-        // deploy general secrets
-        phase
-            .secrets
-            .iter()
-            .map(|task| {
-                let plain = plaintext(&task.value)?;
-                let dst = task.install.destination(&target_generation_dir);
-                info!("secret {} -> {}", task.install.name, dst.display());
-                plain.deploy_to_fs(&task.install, dst)
-            })
-            .for_each(|res| {
-                if let Err(e) = res {
-                    error!("{e}");
-                }
-            });
-        info!("finish secrets deployment");
-
-        if phase.templates.is_empty() {
-            info!("no template need to deploy. finished");
-        } else {
-            info!("start templates deployment");
-            phase
-                .templates
-                .iter()
-                .map(|task| {
-                    let mut template = task.content.clone();
-                    for (placeholder, value) in &task.placeholders {
-                        let inserted = String::from_utf8_lossy(plaintext(value)?.inner_ref());
-                        let inserted = if task.trim {
-                            inserted.trim()
-                        } else {
-                            &inserted
-                        };
-                        template = template.replace(placeholder.as_str(), inserted);
-                    }
-
-                    let dst = task.install.destination(&target_generation_dir);
-                    info!("template {} -> {}", task.install.name, dst.display());
-                    SecBuf::<Plain>::new(template.into_bytes()).deploy_to_fs(&task.install, dst)
-                })
-                .for_each(|res| {
-                    if let Err(e) = res {
-                        error!("{e}");
-                    }
-                });
+        for task in &phase.secrets {
+            transaction.stage(&task.install, plaintext(&task.value)?)?;
         }
-
-        match std::fs::remove_file(symlink_dst) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            e @ Err(_) => e?,
-            _ => debug!("old symlink removed"),
+        for task in &phase.templates {
+            let mut template = task.content.clone();
+            for (placeholder, value) in &task.placeholders {
+                let inserted = String::from_utf8_lossy(plaintext(value)?.inner_ref());
+                let inserted = if task.trim {
+                    inserted.trim()
+                } else {
+                    &inserted
+                };
+                template = template.replace(placeholder.as_str(), inserted);
+            }
+            transaction.stage(&task.install, &SecBuf::<Plain>::new(template.into_bytes()))?;
         }
-
-        info!(
-            "linking decrypted dir {} to {}",
-            target_generation_dir.display(),
-            symlink_dst
-        );
-        std::os::unix::fs::symlink(target_generation_dir, symlink_dst)
-            .wrap_err_with(|| "create symlink error")
+        transaction.commit()
     }
 }
 

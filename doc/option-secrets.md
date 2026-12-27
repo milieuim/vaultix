@@ -39,7 +39,25 @@ If you manually set this, it will deploy to specified location instead of to `/r
 
 If the parent directories of the specified path do not exist, they will be automatically created with a base permission of `0751` (`rwxr-x--x`). Note that the exact permissions applied are subject to the system's active `umask` (the actual permission will be `0751 & ~umask`). For example, a default `umask` of `0022` results in `0751`, while a stricter `0077` results in `0700`. This behavior ensures that directory creation safely respects the system's security baseline.
 
-If you still set the path to directory to `/run/vaultix` (default value of [decryptedDir](#dd)), you will receive a warning, because you should use the `name` option instead of doing that.
+Use `name` for files under the current phase's link, including subdirectories such as
+`app/token`. A generation name must be relative and cannot contain `..`. A custom
+`path` must be absolute, outside that phase's link and generation directories, and
+cannot contain `..`. An existing custom destination must be a regular file.
+
+### Deployment failures
+
+Each phase stages its secrets and templates in a private generation. Vaultix
+replaces the active symlink in one rename after all writes succeed. A failed
+write or link replacement fails activation and leaves the previous link intact.
+On the first activation, failure leaves the link absent.
+
+Custom paths can be on different filesystems. Vaultix stages each file next to
+its destination and publishes the files individually, in task order, before
+switching the active link. If staging fails, existing files stay unchanged.
+If publication fails, earlier custom replacements remain in place. Newly created
+parent directories can also remain. Replacement creates a new inode, so existing
+open descriptors and other hard links still refer to the old file. Use generation
+files when several files must switch together.
 
 ### mode
 

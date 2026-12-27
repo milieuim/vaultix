@@ -93,9 +93,7 @@ impl PhasePlan {
             .map(|task| &task.install)
             .chain(self.templates.iter().map(|task| &task.install))
         {
-            if install.mode > 0o7777 {
-                bail!("invalid mode {:#o} for `{}`", install.mode, install.name);
-            }
+            install.validate(Path::new(&self.link))?;
         }
         Ok(())
     }
@@ -506,6 +504,21 @@ mod tests {
         let plan = serde_json::to_value(build(&profile).unwrap()).unwrap();
         for (path, value, expected) in [
             ("/normal/secrets/0/value", json!("bad"), "missing value"),
+            (
+                "/normal/secrets/0/install/target",
+                json!({"generation": "../0/a"}),
+                "invalid generation path",
+            ),
+            (
+                "/normal/templates/0/install/target",
+                json!({"generation": "/normal/a"}),
+                "invalid generation path",
+            ),
+            (
+                "/normal/templates/0/install/target",
+                json!({"path": "/normal/a"}),
+                "inside the active link",
+            ),
             (
                 "/normal/templates/0/placeholders",
                 json!({"placeholder": "bad"}),

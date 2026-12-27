@@ -22,6 +22,9 @@ templates = {
 ```
 
 
+Templates follow the same [deployment and failure rules](./option-secrets.md#deployment-failures)
+as secrets. Within a phase, templates are installed after secrets.
+
 ### content
 
 
