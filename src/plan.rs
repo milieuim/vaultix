@@ -3,6 +3,8 @@
 //! Callers supply ciphertext bytes; this module does not access the filesystem,
 //! private identities, environment variables or encryption callbacks.
 
+mod selection;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use eyre::{Context, Result, eyre};
@@ -101,33 +103,60 @@ impl RencPlan {
     /// Return every expected artifact, including existing caches. Executors use
     /// the complete set for cleanup, then check which jobs still need work.
     pub fn create(inputs: &[HostInput<'_>], sources: &Sources) -> Result<Self> {
-        let mut hosts = BTreeMap::<(&str, &str), BTreeMap<String, SourceId>>::new();
+        // Stable group numbers keep permutations of a profile equivalent even
+        // at the verification boundary. Retain groups with no declarations.
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
         for input in inputs {
-            let jobs = hosts.entry((input.id, input.recipient)).or_default();
-            for path in &input.sources {
+            groups
+                .entry((input.id, input.recipient))
+                .or_default()
+                .extend_from_slice(&input.sources);
+        }
+
+        let mut hosts = Vec::with_capacity(groups.len());
+        let mut declarations = Vec::new();
+        for (group, ((id, recipient), paths)) in groups.into_iter().enumerate() {
+            hosts.push(HostJobs {
+                id: id.to_owned(),
+                recipient: recipient.to_owned(),
+                jobs: Vec::new(),
+            });
+            for path in paths {
                 let source = sources.id(path)?;
-                let key = cache_key(&sources.get(source)?.ciphertext, input.recipient).to_string();
-                // Sources::read assigns IDs in lexicographic path order.
-                jobs.entry(key)
-                    .and_modify(|selected| *selected = (*selected).min(source))
-                    .or_insert(source);
+                let hash = cache_key(&sources.get(source)?.ciphertext, recipient);
+                declarations.push((job_key(group, hash), source.0));
             }
+        }
+
+        let selected = selection::select(&declarations);
+        drop(declarations);
+        for (key, source) in selected {
+            hosts[key.0].jobs.push(RencJob {
+                source: SourceId(source),
+                cache_key: cache_key_hex(key),
+            });
         }
         Ok(Self {
             schema_version: PLAN_VERSION,
-            hosts: hosts
-                .into_iter()
-                .map(|((id, recipient), jobs)| HostJobs {
-                    id: id.to_owned(),
-                    recipient: recipient.to_owned(),
-                    jobs: jobs
-                        .into_iter()
-                        .map(|(cache_key, source)| RencJob { source, cache_key })
-                        .collect(),
-                })
-                .collect(),
+            hosts,
         })
     }
+}
+
+// Verus models ordering on tuples of integers. Keep all 32 bytes, including
+// leading zeros, so numeric tuple ordering agrees with the legacy hex order.
+fn job_key(group: usize, hash: blake3::Hash) -> selection::JobKey {
+    let bytes: &[u8; 32] = hash.as_bytes();
+    let (words, _) = bytes.as_chunks::<16>();
+    (
+        group,
+        u128::from_be_bytes(words[0]),
+        u128::from_be_bytes(words[1]),
+    )
+}
+
+fn cache_key_hex((_, high, low): selection::JobKey) -> String {
+    format!("{high:032x}{low:032x}")
 }
 
 #[cfg(test)]
@@ -208,6 +237,81 @@ mod tests {
         };
         assert_eq!(plan.hosts[0].jobs, [expected_job("one.age")]);
         assert_eq!(plan.hosts[1].jobs, [expected_job("two.age")]);
+    }
+
+    #[test]
+    fn numeric_keys_preserve_all_digest_bytes_and_hex_order() {
+        let mut keys = Vec::new();
+        for byte in 0..32 {
+            let mut digest = [0; 32];
+            digest[byte] = 0xff;
+            let hash = blake3::Hash::from(digest);
+            let key = job_key(7, hash);
+            assert_eq!(key.0, 7);
+            assert_eq!(cache_key_hex(key), hash.to_string());
+            keys.push(key);
+        }
+        assert!(keys.windows(2).all(|pair| pair[0] > pair[1]));
+    }
+
+    #[test]
+    fn fragmented_groups_keep_empty_hosts_and_legacy_job_order() {
+        let mut inputs = [
+            HostInput {
+                id: "z",
+                recipient: "r",
+                sources: vec!["b", "c"],
+            },
+            HostInput {
+                id: "a",
+                recipient: "r",
+                sources: vec!["b"],
+            },
+            HostInput {
+                id: "z",
+                recipient: "other",
+                sources: vec![],
+            },
+            HostInput {
+                id: "z",
+                recipient: "r",
+                sources: vec!["a", "a"],
+            },
+        ];
+        let sources = Sources::read(&inputs, |path| {
+            Ok(if path == "c" { vec![1] } else { vec![0] })
+        })
+        .unwrap();
+        let expected = |path| {
+            let source = sources.id(path).unwrap();
+            let cache_key = cache_key(&sources.get(source).unwrap().ciphertext, "r").to_string();
+            RencJob { source, cache_key }
+        };
+        let mut jobs = vec![expected("a"), expected("c")];
+        jobs.sort_by(|a, b| a.cache_key.cmp(&b.cache_key));
+        let plan = RencPlan::create(&inputs, &sources).unwrap();
+        assert_eq!(
+            plan.hosts,
+            [
+                HostJobs {
+                    id: "a".into(),
+                    recipient: "r".into(),
+                    jobs: vec![expected("b")]
+                },
+                HostJobs {
+                    id: "z".into(),
+                    recipient: "other".into(),
+                    jobs: vec![]
+                },
+                HostJobs {
+                    id: "z".into(),
+                    recipient: "r".into(),
+                    jobs
+                },
+            ]
+        );
+        inputs.reverse();
+        assert_eq!(plan, RencPlan::create(&inputs, &sources).unwrap());
     }
 
     #[test]

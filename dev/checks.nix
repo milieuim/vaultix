@@ -47,6 +47,24 @@
       };
       cargoVendorDir = craneLib.vendorCargoDeps { cargoLock = self + "/Cargo.lock"; };
       cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+
+      # Each check uses the production Rust file as the entire verification crate.
+      verify =
+        name: source: minimum:
+        pkgs.runCommand "verify-${name}"
+          {
+            nativeBuildInputs = [
+              (pkgs.callPackage ./verus.nix { })
+              pkgs.jq
+            ];
+          }
+          ''
+            verus --no-cheating --crate-type lib --crate-name ${name} --edition 2024 \
+              --output-json ${source} > result.json
+            jq '."verification-results"' result.json | tee "$out"
+            # Guard against silently verifying an empty crate if the annotations drift.
+            jq -e '.success and ."is-verifying-entire-crate" and .verified >= ${toString minimum}' "$out"
+          '';
     in
     {
       checks = {
@@ -206,6 +224,11 @@
       }
       # `tester` is x86_64 only.
       // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        # The pinned Verus binary is available for x86_64 Linux.
+        verus-renc = verify "selection" ../src/plan/selection.rs 4;
+        verus-phase = verify "dependencies" ../src/profile/manifest/dependencies.rs 7;
+        verus-plaintexts = verify "plaintexts" ../src/util/makeup/plaintexts.rs 5;
+
         # Hosts must not receive the flake source.
         host-closure-without-flake =
           let

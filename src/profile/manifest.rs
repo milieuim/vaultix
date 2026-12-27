@@ -4,12 +4,15 @@
 //! the installation steps of each phase. Activation does not read the original
 //! ciphertexts, compute cache keys or look up placeholders.
 
+mod dependencies;
+
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
-use eyre::{Context, Result, bail};
+use dependencies::Mismatch;
+use eyre::{Context, ContextCompat, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::{HostKey, InsertSet, Profile, install::Install};
@@ -84,21 +87,29 @@ impl PhasePlan {
             }))
     }
 
+    fn reference_ids(&self) -> Vec<&str> {
+        self.value_references().map(|(id, _)| id).collect()
+    }
+
     /// Activation decrypts every entry in values, so require exactly the referenced IDs.
     pub fn validate(&self) -> Result<()> {
-        let mut required = BTreeSet::new();
-        for (id, install) in self.value_references() {
-            if !self.values.contains_key(id) {
+        let values: Vec<_> = self.values.keys().map(String::as_str).collect();
+        match dependencies::validate(&self.reference_ids(), &values) {
+            Err(Mismatch::Missing(i)) => {
+                let (id, install) = self
+                    .value_references()
+                    .nth(i)
+                    .wrap_err("invalid reference index")?;
                 bail!("missing value `{id}` for `{}`", install.name);
             }
-            required.insert(id);
-        }
-        if let Some(id) = self
-            .values
-            .keys()
-            .find(|id| !required.contains(id.as_str()))
-        {
-            bail!("unreferenced value `{id}` in phase `{}`", self.link);
+            Err(Mismatch::Unreferenced(i)) => {
+                bail!(
+                    "unreferenced value `{}` in phase `{}`",
+                    values[i],
+                    self.link
+                );
+            }
+            Ok(()) => {}
         }
         for install in self
             .secrets
@@ -244,15 +255,20 @@ fn build_phase(
         secrets,
         templates: templates.into_iter().map(|(_, task)| task).collect(),
     };
-    let needed: BTreeSet<_> = phase.value_references().map(|(id, _)| id).collect();
+    let mut needed: Vec<_> = dependencies::unique(&phase.reference_ids())
+        .into_iter()
+        .collect();
+    // Preserve deterministic resolution and error order across hash seeds.
+    needed.sort_unstable();
     phase.values = needed
         .into_iter()
         .map(|id| {
-            let secret = &profile.secrets[id];
+            let secret = &profile.secrets[&id];
+            let ciphertext = resolve(&id)?;
             Ok((
-                id.to_owned(),
+                id,
                 Value {
-                    ciphertext: resolve(id)?,
+                    ciphertext,
                     insert: secret.insert.clone(),
                     clean_placeholder: secret.clean_placeholder,
                 },
@@ -461,6 +477,80 @@ mod tests {
             "{error}"
         );
         plan.normal.as_ref().unwrap().validate().unwrap();
+    }
+
+    #[test]
+    fn resolves_each_required_binding_once_in_sorted_order() {
+        let alpha = format!("{{{{ {} }}}}", "a".repeat(64));
+        let beta = format!("{{{{ {} }}}}", "b".repeat(64));
+        let profile = profile(
+            json!({
+                "α": secret("α", "/normal/α", "0400"),
+                "β": secret("β", "/early/β", "0400"),
+                "unused": secret("unused", "/normal/unused", "0400"),
+            }),
+            json!({ "early-template": {
+                "name": "rendered", "content": format!("{beta}{alpha}{beta}"), "trim": true,
+                "owner": "root", "group": "root", "mode": "0400", "path": "/early/rendered"
+            }}),
+            &["β", "early-template"],
+            json!({ "α": alpha, "β": beta }),
+        );
+        let mut resolved = Vec::new();
+        let plan = DeployPlan::build(&profile, &[true], |id| {
+            resolved.push(id.to_owned());
+            Ok(PathBuf::from("/cache/shared"))
+        })
+        .unwrap();
+        assert_eq!(resolved, ["α", "β"]);
+        let mut phase = plan.early.unwrap();
+        phase.validate().unwrap();
+        assert_eq!(phase.secrets.len(), 1);
+        assert_eq!(phase.secrets[0].value, "β");
+
+        // A missing secret wins over a missing template binding and an extra value.
+        let value = phase.values.remove("β").unwrap();
+        phase.values.remove("α");
+        phase.values.insert("extra".into(), value.clone());
+        assert_eq!(
+            phase.validate().unwrap_err().to_string(),
+            "missing value `β` for `β`"
+        );
+        phase.values.insert("β".into(), value);
+        assert_eq!(
+            phase.validate().unwrap_err().to_string(),
+            "missing value `α` for `rendered`"
+        );
+    }
+
+    #[test]
+    fn phase_validation_matches_set_equality_for_small_inputs() {
+        // Include two spellings that differ only by Unicode normalization.
+        let ids = ["", "token", "é", "e\u{301}"];
+        let subset = |mask: u8| {
+            ids.iter()
+                .copied()
+                .enumerate()
+                .filter_map(|(i, id)| (mask & (1 << i) != 0).then_some(id))
+                .collect::<Vec<_>>()
+        };
+        for references in (0..16).map(subset) {
+            let mut repeated = references.clone();
+            repeated.reverse();
+            repeated.extend_from_slice(&references);
+            for values in (0..16).map(subset) {
+                let missing = repeated.iter().position(|id| !values.contains(id));
+                let extra = values.iter().position(|id| !repeated.contains(id));
+                match dependencies::validate(&repeated, &values) {
+                    Ok(()) => assert_eq!(references, values),
+                    Err(Mismatch::Missing(index)) => assert_eq!(missing, Some(index)),
+                    Err(Mismatch::Unreferenced(index)) => {
+                        assert!(missing.is_none());
+                        assert_eq!(extra, Some(index));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -37,6 +37,9 @@ sys-mount = "3.1.0"
 tempfile = "3.27.0"
 zeroize = "1.9.2"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }
+
 [profile.release]
 opt-level = "z"
 lto = true
