@@ -53,29 +53,29 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
     // Check the recipients before the editor opens, so that an incompatible set does not
     // discard the edits.
     if recips.len() > 1 {
-        encrypt_content(Vec::new(), &recips)?;
+        encrypt_content(SecBuf::new(Vec::new()), &recips)?;
     }
 
-    let encrypt_and_warn = |content: Vec<u8>| -> eyre::Result<Vec<u8>> {
+    let encrypt_and_warn = |content: SecBuf<Plain>| -> eyre::Result<Vec<u8>> {
         let encrypted = encrypt_content(content, &recips)?;
         if !encrypted.post_quantum {
             pqc::warn_not_post_quantum(&file);
         }
-        Ok(encrypted.ciphertext.inner())
+        Ok(encrypted.ciphertext.into_ciphertext())
     };
 
     if PathBuf::from(&file).exists() {
         let buf = fs::read(&file)
             .map(SecBuf::<AgeEnc>::from)?
-            .decrypt(id_parsed.identity.as_ref())?
-            .inner();
+            .decrypt(id_parsed.identity.as_ref())?;
         let decrypted_with_other_key = id_parsed.decrypted_with_other_key.get();
-        let pre_hash = blake3::hash(buf.as_slice());
+        let pre_hash = blake3::hash(buf.inner_ref());
 
         let edited_buf_encrypted = {
-            let edited = edit::edit(buf)?;
+            let edited = SecBuf::new(edit::edit(buf.inner_ref())?.into_bytes());
+            drop(buf);
 
-            if blake3::hash(edited.as_bytes()) == pre_hash {
+            if blake3::hash(edited.inner_ref()) == pre_hash {
                 if !decrypted_with_other_key {
                     info!("file unchange");
                     return Ok(());
@@ -88,7 +88,7 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
                 );
             }
 
-            encrypt_and_warn(edited.into_bytes())?
+            encrypt_and_warn(edited)?
         };
         let mut file = OpenOptions::new().write(true).truncate(true).open(&file)?;
 
@@ -98,7 +98,7 @@ pub fn edit(arg: EditSubCmd) -> eyre::Result<()> {
 
     let edited_buf_encrypted = {
         let edited = edit::edit(vec![])?;
-        encrypt_and_warn(edited.into_bytes())?
+        encrypt_and_warn(SecBuf::new(edited.into_bytes()))?
     };
 
     let mut target_file = fs::OpenOptions::new()
@@ -127,10 +127,10 @@ fn recipient_summary(recipient: &str) -> String {
 }
 
 fn encrypt_content(
-    content: Vec<u8>,
+    content: SecBuf<Plain>,
     recipients: &[Box<dyn Recipient + Send>],
 ) -> eyre::Result<Encrypted> {
-    SecBuf::<Plain>::new(content)
+    content
         .encrypt(recipients.iter().map(|recipient| recipient.as_ref()))
         .map_err(|error| {
             let hint = match error.downcast_ref::<EncryptError>() {
@@ -265,7 +265,7 @@ mod tests {
                 .encrypt(std::iter::once(recipient))
                 .unwrap()
                 .ciphertext
-                .inner()
+                .into_ciphertext()
         };
         let edit_unchanged = |file: &Path| {
             edit(EditSubCmd {
@@ -288,7 +288,7 @@ mod tests {
         fs::write(&older, encrypt(&classic.to_public())).unwrap();
         edit_unchanged(&older);
         let rewritten = SecBuf::<AgeEnc>::new(fs::read(&older).unwrap());
-        assert_eq!(rewritten.decrypt(&pq).unwrap().inner(), b"test secret");
+        assert_eq!(rewritten.decrypt(&pq).unwrap().inner_ref(), b"test secret");
         assert!(rewritten.decrypt(&classic).is_err());
         let _ = fs::remove_dir_all(dir);
     }
@@ -301,7 +301,8 @@ mod tests {
         let mut recipients: Vec<Box<dyn Recipient + Send>> = vec![Box::new(pq), Box::new(legacy)];
 
         for _ in 0..2 {
-            let error = encrypt_content(b"test secret".to_vec(), &recipients).unwrap_err();
+            let error =
+                encrypt_content(SecBuf::new(b"test secret".to_vec()), &recipients).unwrap_err();
             let message = error.to_string();
             assert!(message.contains("post-quantum and non-post-quantum recipients"));
             assert!(message.contains("vaultix.identity"));

@@ -346,13 +346,14 @@ mod tests {
             .encrypt(iter::once(recipient as &(dyn Recipient + Send)))
             .unwrap()
             .ciphertext
-            .inner()
+            .into_ciphertext()
     }
 
     fn decrypt(path: &Path, identity: &age::pq::Identity) -> Vec<u8> {
         decrypt_ciphertext(&fs::read(path).unwrap(), identity)
             .unwrap()
-            .inner()
+            .inner_ref()
+            .to_vec()
     }
 
     /// Runs `makeup` for hosts `a` and `b` with the given sources, and returns the result,

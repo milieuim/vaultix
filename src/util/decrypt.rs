@@ -35,9 +35,10 @@ pub fn decrypt_values<'a>(
             raw
         };
         let plaintext = if !value.insert.0.is_empty() || value.clean_placeholder {
-            let mut plaintext = (*raw).clone();
-            plaintext.insert(&value.insert, value.clean_placeholder);
-            Rc::new(plaintext)
+            Rc::new(
+                raw.with_inserts(&value.insert, value.clean_placeholder)
+                    .wrap_err_with(|| format!("transform value {id}"))?,
+            )
         } else {
             raw
         };

@@ -2,6 +2,7 @@ mod transaction;
 
 use std::{fs, io::ErrorKind, path::Path};
 use transaction::Transaction;
+use zeroize::Zeroizing;
 
 use crate::{
     parser::recipient::ssh_host_key_type,
@@ -192,17 +193,20 @@ impl DeployPlan {
             transaction.stage(&task.install, plaintext(&task.value)?)?;
         }
         for task in &phase.templates {
-            let mut template = task.content.clone();
+            let mut template = Zeroizing::new(task.content.clone());
             for (placeholder, value) in &task.placeholders {
-                let inserted = String::from_utf8_lossy(plaintext(value)?.inner_ref());
-                let inserted = if task.trim {
-                    inserted.trim()
-                } else {
-                    &inserted
+                let lossy;
+                let inserted = match String::from_utf8_lossy(plaintext(value)?.inner_ref()) {
+                    std::borrow::Cow::Borrowed(text) => text,
+                    std::borrow::Cow::Owned(text) => {
+                        lossy = Zeroizing::new(text);
+                        lossy.as_str()
+                    }
                 };
-                template = template.replace(placeholder.as_str(), inserted);
+                let inserted = if task.trim { inserted.trim() } else { inserted };
+                template = Zeroizing::new(template.replace(placeholder.as_str(), inserted));
             }
-            transaction.stage(&task.install, &SecBuf::<Plain>::new(template.into_bytes()))?;
+            transaction.stage(&task.install, &SecBuf::<Plain>::from_text(template))?;
         }
         transaction.commit()
     }

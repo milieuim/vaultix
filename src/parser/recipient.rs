@@ -125,7 +125,7 @@ mod tests {
                 .unwrap()
                 .ciphertext;
             assert_eq!(
-                ciphertext.decrypt(identity).unwrap().inner(),
+                ciphertext.decrypt(identity).unwrap().inner_ref(),
                 b"test secret"
             );
         }

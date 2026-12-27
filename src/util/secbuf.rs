@@ -1,35 +1,52 @@
-use std::{io::Read, iter, marker::PhantomData};
+use std::{fmt, io::Read, iter, marker::PhantomData, mem};
 
 use age::{Identity, Recipient};
-#[derive(Debug, Clone)]
+use eyre::{Context, Result};
+use log::debug;
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::parser::extract_all_hashes;
+use crate::profile::InsertSet;
+
 pub struct AgeEnc;
-#[derive(Debug, Clone)]
 pub struct HostEnc;
-#[derive(Debug, Clone)]
 pub struct Plain;
 
-#[derive(Debug, Clone)]
 pub struct SecBuf<T> {
     buf: Vec<u8>,
     _marker: PhantomData<T>,
 }
 
-impl<T> SecBuf<T> {
-    pub fn new(i: Vec<u8>) -> Self {
-        SecBuf {
-            buf: i,
-            _marker: PhantomData,
-        }
-    }
-    pub fn inner(self) -> Vec<u8> {
-        self.buf
-    }
-    pub fn inner_ref(&self) -> &Vec<u8> {
-        self.buf.as_ref()
+impl<T> fmt::Debug for SecBuf<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecBuf([REDACTED])")
     }
 }
 
-use eyre::Result;
+impl<T> Drop for SecBuf<T> {
+    fn drop(&mut self) {
+        self.buf.zeroize();
+    }
+}
+
+impl<T> SecBuf<T> {
+    pub fn new(buf: Vec<u8>) -> Self {
+        Self {
+            buf,
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn inner_ref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl SecBuf<HostEnc> {
+    pub fn into_ciphertext(mut self) -> Vec<u8> {
+        mem::take(&mut self.buf)
+    }
+}
 
 pub trait Decryptable {
     fn decrypt(&self, ident: &dyn Identity) -> Result<SecBuf<Plain>>;
@@ -44,11 +61,12 @@ pub fn decrypt_with_identities<'a>(
     identities: impl Iterator<Item = &'a dyn Identity>,
 ) -> Result<SecBuf<Plain>> {
     let decryptor = age::Decryptor::new(buffer)?;
-    let mut dec_content = vec![];
+    // Protect partially decrypted bytes on read errors too.
+    let mut plaintext = SecBuf::new(Vec::with_capacity(buffer.len()));
     let mut reader = decryptor.decrypt(identities)?;
-    let bytes_read = reader.read_to_end(&mut dec_content)?;
+    let bytes_read = reader.read_to_end(&mut plaintext.buf)?;
     debug!("decrypted secret {} bytes", bytes_read);
-    Ok(SecBuf::new(dec_content))
+    Ok(plaintext)
 }
 
 macro_rules! impl_decryptable {
@@ -66,10 +84,7 @@ impl_decryptable!(SecBuf<AgeEnc>);
 
 impl<T> From<Vec<u8>> for SecBuf<T> {
     fn from(value: Vec<u8>) -> Self {
-        Self {
-            buf: value,
-            _marker: PhantomData,
-        }
+        Self::new(value)
     }
 }
 
@@ -93,12 +108,11 @@ pub struct Encrypted {
     pub post_quantum: bool,
 }
 
-use log::debug;
-
-use crate::parser::extract_all_hashes;
-use crate::profile::InsertSet;
-
 impl SecBuf<Plain> {
+    pub fn from_text(mut text: Zeroizing<String>) -> Self {
+        Self::new(mem::take(&mut *text).into_bytes())
+    }
+
     /// encrypt with host pub key, ssh key
     pub fn encrypt<'a>(
         &self,
@@ -128,44 +142,33 @@ impl SecBuf<Plain> {
         })
     }
 
-    pub fn insert(&mut self, ins_set: &InsertSet, clean_after_replace_complete: bool) {
-        let ins_map = &ins_set.0;
-        let mut hash_extract_res = vec![];
+    pub fn with_inserts(&self, inserts: &InsertSet, clean: bool) -> Result<Self> {
+        let text =
+            std::str::from_utf8(self.inner_ref()).wrap_err("insert requires UTF-8 plaintext")?;
+        let mut hashes = Vec::new();
+        extract_all_hashes(text, &mut hashes);
+        let mut ordered: Vec<_> = inserts.0.iter().collect();
+        ordered.sort_by_key(|(_, value)| value.order);
 
-        let self_string = String::from_utf8(self.inner_ref().clone()).expect("must");
-
-        extract_all_hashes(self_string.as_str(), &mut hash_extract_res);
-
-        let mut ins_map: Vec<_> = ins_map.iter().collect();
-
-        ins_map.sort_by_key(|(_, v)| v.order);
-
-        let mut new_string = self_string.clone();
-
-        let brace_the_str = |s: &str| -> String { format!("{{{{ {s} }}}}") };
-
-        ins_map.iter().for_each(|(k, v)| {
-            if hash_extract_res.contains(&k.as_str()) {
-                let braced_hash_str = brace_the_str(k);
-                let string_after_this_replace =
-                    new_string.replace(braced_hash_str.as_str(), &v.content);
-                new_string = string_after_this_replace;
-                hash_extract_res.retain(|&x| x != k.as_str());
+        let mut rendered = Zeroizing::new(text.to_owned());
+        for (key, value) in ordered {
+            if hashes.contains(&key.as_str()) {
+                let placeholder = format!("{{{{ {key} }}}}");
+                rendered = Zeroizing::new(rendered.replace(&placeholder, &value.content));
+                hashes.retain(|&hash| hash != key);
             } else {
                 log::error!(
-                    "corresponding content of existing placeholder not found in `insert`: {k}"
+                    "corresponding content of existing placeholder not found in `insert`: {key}"
                 );
             }
-        });
-        if clean_after_replace_complete {
-            hash_extract_res.iter().for_each(|i| {
-                let braced_hash_str = brace_the_str(i);
-                let string_after_clean =
-                    new_string.replace(braced_hash_str.as_str(), String::default().as_str());
-                new_string = string_after_clean;
-            });
         }
-        *self = SecBuf::<Plain>::new(new_string.into_bytes())
+        if clean {
+            for hash in hashes {
+                let placeholder = format!("{{{{ {hash} }}}}");
+                rendered = Zeroizing::new(rendered.replace(&placeholder, ""));
+            }
+        }
+        Ok(Self::from_text(rendered))
     }
 }
 
@@ -176,6 +179,17 @@ mod tests {
     use nom::AsBytes;
 
     use super::*;
+
+    #[test]
+    fn plaintext_is_redacted_even_on_invalid_utf8() {
+        let plain = SecBuf::<Plain>::new(b"secret\xff".to_vec());
+        assert_eq!(format!("{plain:?}"), "SecBuf([REDACTED])");
+        let error = plain
+            .with_inserts(&InsertSet(Default::default()), true)
+            .unwrap_err();
+        assert!(error.to_string().contains("UTF-8"));
+        assert!(!format!("{error:?}").contains("secret"));
+    }
 
     #[test]
     fn test_renc_with_x25519() {
@@ -237,7 +251,7 @@ mod tests {
             .encrypt(iter::once(&recipient as &(dyn Recipient + Send)))
             .unwrap()
             .ciphertext
-            .inner();
+            .into_ciphertext();
         encrypted.pop();
 
         let decryptor = age::Decryptor::new(encrypted.as_slice()).unwrap();
