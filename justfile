@@ -17,6 +17,9 @@ full-test:
     #!/usr/bin/env nu
     cargo test
     just vm-tests
+verify-renc:
+    nix build --no-link -L --option allow-import-from-derivation false '.#checks.x86_64-linux.verus-renc'
+
 eval-tester:
     nix eval .#nixosConfigurations.tester.config.system.build.toplevel
 vm-tests:

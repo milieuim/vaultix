@@ -32,6 +32,9 @@ jobs:
         run: |
           nix build .
 
+      - name: Verify re-encryption job selection
+        run: nix build --no-link -L --option allow-import-from-derivation false .#checks.x86_64-linux.verus-renc
+
       - name: Run Rust tests
         run: nix build .#checks.x86_64-linux.crate-nextest
 

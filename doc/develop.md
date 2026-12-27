@@ -40,6 +40,42 @@ dev/deploy-parity/run.sh manifest > result.json
 dev/deploy-parity/run.sh profile > result-old.json
 ```
 
+## Verifying re-encryption job selection
+
+Run `just verify-renc` on x86_64 Linux, or invoke the check directly from the
+repository root. Nix fetches the pinned Verus release, its matching Rust sysroot
+and the bundled Z3 solver. Ordinary Cargo builds need none of these tools.
+
+```bash
+nix build --no-link -L --option allow-import-from-derivation false .#checks.x86_64-linux.verus-renc
+```
+
+Cargo and Verus both compile the selection loop in `src/plan/selection.rs`.
+The `verus_only` flag enables the specifications and proofs. The flake check
+uses `--no-cheating` and checks the verification count to detect missing proofs.
+For rapid iteration with the matching upstream Verus installed, run the same
+verification directly.
+
+```bash
+verus --no-cheating --crate-type lib --edition 2024 src/plan/selection.rs
+```
+
+A declaration pairs a numeric host/recipient group and the full 32-byte cache
+key with a source ID. For every prefix of the input, each declared key has a
+job whose source ID is at most every declared ID for that key. Every job also
+has a matching declaration in that prefix. Together these properties give
+exactly one job per key and select the smallest declared source ID. The
+`isolation` lemma proves that changes at other keys cannot affect this choice.
+`order_independent` proves that permutations and duplicate declarations preserve
+the result.
+
+The proof starts after `RencPlan::create` assigns group numbers, resolves source
+paths and calculates cache keys. It ends at the selected map. The verifier uses
+Verus's standard library contracts for Rust collections. Run `cargo test --lib`
+to exercise the surrounding conversions, including empty hosts, key rotation,
+shared ciphertext and the byte order of the legacy cache filenames. Encryption,
+cache publication and deployment are outside this proof.
+
 ## Deployment manifests
 
 The NixOS module prepares a deployment plan in an ordinary build using

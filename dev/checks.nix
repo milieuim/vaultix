@@ -206,6 +206,23 @@
       }
       # `tester` is x86_64 only.
       // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        # The pinned Verus binary is available for x86_64 Linux.
+        verus-renc =
+          pkgs.runCommand "verify-renc-selection"
+            {
+              nativeBuildInputs = [
+                (pkgs.callPackage ./verus.nix { })
+                pkgs.jq
+              ];
+            }
+            ''
+              verus --no-cheating --crate-type lib --crate-name selection --edition 2024 \
+                --output-json ${../src/plan/selection.rs} > result.json
+              jq '."verification-results"' result.json | tee "$out"
+              # Guard against silently verifying an empty crate if the annotations drift.
+              jq -e '.success and ."is-verifying-entire-crate" and .verified >= 4' "$out"
+            '';
+
         # Hosts must not receive the flake source.
         host-closure-without-flake =
           let
