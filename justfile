@@ -17,6 +17,11 @@ full-test:
     #!/usr/bin/env nu
     cargo test
     just vm-tests
+verify: verify-renc verify-phase
+
+verify-phase:
+    nix build --no-link -L --option allow-import-from-derivation false '.#checks.x86_64-linux.verus-phase'
+
 verify-renc:
     nix build --no-link -L --option allow-import-from-derivation false '.#checks.x86_64-linux.verus-renc'
 
