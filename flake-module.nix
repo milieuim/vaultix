@@ -23,11 +23,11 @@ in
               type = types.addCheck types.str (s: (builtins.substring 0 1 s) == ".") // {
                 description = "path string relative to flake root";
               };
-              default = "./secrets/cache";
-              defaultText = lib.literalExpression "./secrets/cache";
+              default = "${lib.removeSuffix "/" submod.config.defaultSecretDirectory}/cache";
+              defaultText = lib.literalExpression ''"''${defaultSecretDirectory}/cache"'';
               description = ''
-                `path str` that relative to flake root, used for storing host public key
-                re-encrypted secrets.
+                Directory relative to the flake root for host-specific re-encrypted
+                secrets. Defaults to the cache subdirectory of defaultSecretDirectory.
               '';
             };
             nodes = mkOption {

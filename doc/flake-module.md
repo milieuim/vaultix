@@ -28,7 +28,7 @@ flake-parts.lib.mkFlake { inherit inputs; } (
       # add vaultix flake-level config
       vaultix = {
         # extraRecipients = [ ];                 # default, optional
-        # cache = "./secrets/cache";             # default, optional
+        # cache = "./secrets/cache";             # optional override
         # defaultSecretDirectory = "./secrets";  # default, optional
         # nodes = self.nixosConfigurations;      # default, optional
         identity = "/path/to/age-yubikey-identity-deadbeef.txt";
@@ -140,8 +140,13 @@ inherited pinentry setting. The NixOS module's `vaultix.extraPackages` and
 
 ### cache
 
-**String** of path that **relative** to flake root, used for storing host public key
-re-encrypted secrets. It's default `"./secrets/cache"`.
+A path relative to the flake root for secrets re-encrypted for each host.
+By default, the cache lives under `defaultSecretDirectory`. With the standard
+settings this is `"./secrets/cache"`. Setting `defaultSecretDirectory` to
+`"./nix/secrets"` moves the default to `"./nix/secrets/cache"`.
+
+If you use a custom secret directory and want to keep an existing cache at
+`"./secrets/cache"`, set `cache = "./secrets/cache";` explicitly.
 
 > [!TIP]  
 > This directory was automatic created at specified location after first [renc](/vaultix/nix-apps.html#renc), and it should be added to git before deploying.
