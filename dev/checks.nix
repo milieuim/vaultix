@@ -52,6 +52,26 @@
       checks = {
         flake-module-packages = import ./flake-module-packages.nix { inherit inputs self pkgs; };
 
+        flake-module-cache =
+          let
+            cacheFor =
+              settings:
+              (inputs.flake-parts.lib.mkFlake { inherit inputs; } {
+                systems = [ ];
+                imports = [ self.flakeModules.default ];
+                flake.vaultix = settings;
+              }).vaultix.cache;
+          in
+          assert cacheFor { } == "./secrets/cache";
+          assert cacheFor { defaultSecretDirectory = "./nix/secrets"; } == "./nix/secrets/cache";
+          assert cacheFor { defaultSecretDirectory = "./nix/secrets/"; } == "./nix/secrets/cache";
+          assert
+            cacheFor {
+              defaultSecretDirectory = "./nix/secrets";
+              cache = "./shared/cache";
+            } == "./shared/cache";
+          pkgs.runCommand "vaultix-flake-module-cache" { } "touch $out";
+
         # Audit dependencies
         crate-audit = craneLib.cargoAudit {
           inherit src cargoVendorDir;
